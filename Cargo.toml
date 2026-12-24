@@ -1,0 +1,31 @@
+[package]
+name = "mewtflick"
+version = "0.1.0"
+edition = "2024"
+description = "Fast, native Rust desktop media player for Stremio-compatible addons with local profiles, PINs, and Kids/Teen/Adult parental controls."
+license = "MIT"
+
+[[bin]]
+name = "mewtflick"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "glow"] }
+egui_extras = { version = "0.37.0", features = ["http", "image"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+ureq = "3.4.2"
+libloading = "0.8"
+regex = "1"
+ring = "0.17"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_OpenGL", "Win32_System_LibraryLoader", "Win32_System_DataExchange", "Win32_System_Memory"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+panic = "abort"
+codegen-units = 1

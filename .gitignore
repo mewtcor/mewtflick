@@ -1,0 +1,14 @@
+/target/
+Cargo.lock
+config.json
+library.json
+profiles.json
+mylist.json
+age-cache.json
+age-overrides.json
+theme.txt
+mpv.log
+trace.log
+*.bak
+.DS_Store
+Thumbs.db

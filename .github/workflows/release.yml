@@ -1,0 +1,35 @@
+name: CI & Windows Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        run: cargo test -j 1
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package Windows zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist\MewtFlick | Out-Null
+          Copy-Item target\release\mewtflick.exe dist\MewtFlick\
+          Copy-Item README.md,LICENSE dist\MewtFlick\
+          Compress-Archive -Path dist\MewtFlick\* -DestinationPath dist\MewtFlick-windows-x64.zip -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MewtFlick-windows-x64
+          path: dist/MewtFlick-windows-x64.zip
