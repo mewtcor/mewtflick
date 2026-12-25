@@ -30,4 +30,4 @@
 - [x] **Debrid-agnostic Settings & copy:** keep optional quick-setup helpers, remove Real-Debrid/Torrentio-only assumptions from empty states and tooltips.
 - [x] **GitHub Actions CI:** automated Windows release build + zip packaging + test run (`cargo test -j 1`) in `.github/workflows/release.yml`.
 - [x] **Pre-publish audit:** verified zero secrets, personal URLs, LAN IPs, or household names (`cargo test -j 1`: 49/49 pass).
-- [ ] Create GitHub repo (`mewtcor/mewtflick`) and push first commit (private first per folder rules, flip to public when ready).
+- [x] Create GitHub repo (`mewtcor/mewtflick`) and push first commit (private first per folder rules, flip to public when ready).

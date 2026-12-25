@@ -29,7 +29,7 @@ const fn pal(name: &'static str, light: bool, v: [u32; 10]) -> Pal {
     Pal { name, light, bg: c(v[0]), panel: c(v[1]), raise: c(v[2]), line: c(v[3]), text: c(v[4]), weak: c(v[5]), accent: c(v[6]), on_accent: c(v[7]), green: c(v[8]), warn: c(v[9]), mark: c(v[6]), star: c(v[6]) }
 }
 const PALS: [Pal; 3] = [
-    Pal { mark: c(0xff4d5e), star: c(0xffc94d), ..pal("Cinema", false, [0x0b0b0e, 0x18181e, 0x26262c, 0x303037, 0xffffff, 0xa6a6ab, 0xffffff, 0x000000, 0x30d158, 0xff9f95]) },
+    Pal { mark: c(0xff4d5e), star: c(0xffc94d), ..pal("Cinema", false, [0x090b10, 0x151821, 0x222633, 0x2c3140, 0xffffff, 0xa6aab8, 0xffffff, 0x09090b, 0x30d158, 0xff9f95]) },
     Pal { mark: c(0x2b7fff), star: c(0xd97706), ..pal("Boreal", true,  [0xeff5f8, 0xffffff, 0xe5eff6, 0xd6e2ec, 0x102033, 0x5a6d82, 0x34d399, 0x08231b, 0x0f7a53, 0xcf1f42]) },
     pal("Harbor", false, [0x0b1416, 0x121f22, 0x1a2b2f, 0x26393d, 0xefe9dc, 0x93a39f, 0xf2b134, 0x1a1203, 0x5fd3a0, 0xe58a6b]),
 ];
@@ -1320,43 +1320,64 @@ impl App {
         });
     }
 
-    // The TV's menu: one capsule centred at the top with the tabs, the search box and the profile avatar (Settings lives in its menu)
+    // Cinema top bar: subtle wordmark top-left, centered floating search bar, profile avatar top-right
     fn nav(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, act: &mut Act, install: &mut Option<String>) {
-        let update = matches!(peek(&self.updates), Some(Ok(v)) if !arr(&v).is_empty());
-        let tabs = [("Home", View::Home), ("Browse", View::Discover), ("Live", View::Live), ("Library", View::Library), ("Addons", View::Addons)];
-        let (tab_w, h, full) = (82.0, 48.0, ui.available_width());
-        let tabs_w = tabs.len() as f32 * tab_w;
-        let find_w = (full - tabs_w - 82.0).clamp(90.0, 210.0); // the search box shrinks before the tabs get clipped
+        let (h, full) = (44.0, ui.available_width());
         let (bar, _) = ui.allocate_exact_size(vec2(full, h), Sense::hover());
-        let w = tabs_w + find_w + 82.0;
-        let caps = egui::Rect::from_min_size(egui::pos2((bar.center().x - w / 2.0).max(bar.left()), bar.top()), vec2(w, h));
-        ui.painter().add(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(110) }.as_shape(caps, 24.0));
-        ui.painter().rect(caps, 24.0, pl().panel.gamma_multiply(0.86), Stroke::new(1.0, glass(0.10)), StrokeKind::Inside);
-        for (i, (label, v)) in tabs.into_iter().enumerate() {
-            let r = egui::Rect::from_min_size(caps.min + vec2(6.0 + i as f32 * tab_w, 6.0), vec2(tab_w, h - 12.0));
-            let resp = ui.interact(r, ui.scope_id().with(("tab", i)), Sense::click());
-            let on = std::mem::discriminant(&self.view) == std::mem::discriminant(&v);
-            capsule(ui, r, &resp, label, on, Color32::TRANSPARENT, 14.0);
-            if update && v == View::Addons { ui.painter().circle_filled(egui::pos2(r.right() - 11.0, r.top() + 9.0), 4.0, pl().mark); } // an addon update is waiting
-            if resp.clicked() { act.go = Some(v) }
-        }
-        let x = caps.left() + 6.0 + tabs_w + 8.0;
-        ui.painter().vline(x, caps.center().y - 10.0..=caps.center().y + 10.0, Stroke::new(1.0, glass(0.16)));
-        ui.painter().text(egui::pos2(x + 18.0, caps.center().y), egui::Align2::CENTER_CENTER, "\u{E721}", FontId::new(14.0, FontFamily::Name("icons".into())), glass(0.75));
-        let find = egui::Rect::from_min_size(egui::pos2(x + 32.0, caps.center().y - 12.0), vec2(find_w - 20.0, 24.0));
-        let r = ui.put(find, egui::TextEdit::singleline(&mut self.query).frame(egui::Frame::NONE).hint_text("Search").desired_width(find.width()).align(egui::Align2::LEFT_CENTER).min_size(find.size()).font(FontId::proportional(14.5)));
+        // Top-left wordmark (click returns Home)
+        let brand_r = egui::Rect::from_min_size(bar.min, vec2(130.0, h));
+        let bresp = ui.interact(brand_r, ui.scope_id().with("cbrand"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.painter().circle_filled(egui::pos2(brand_r.left() + 6.0, brand_r.center().y), 4.0, pl().mark);
+        ui.painter().text(egui::pos2(brand_r.left() + 18.0, brand_r.center().y), egui::Align2::LEFT_CENTER, "MewtFlick", FontId::new(18.0, FontFamily::Name("bold".into())), pl().text);
+        if bresp.clicked() { act.go = Some(View::Home) }
+
+        // Top-center floating search squircle
+        let find_w = (full * 0.34).clamp(180.0, 340.0);
+        let search_box = egui::Rect::from_center_size(egui::pos2(bar.center().x, bar.center().y), vec2(find_w, h - 2.0));
+        ui.painter().add(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(110) }.as_shape(search_box, 14.0));
+        ui.painter().rect(search_box, 14.0, pl().panel.gamma_multiply(0.84), Stroke::new(1.0, glass(0.12)), StrokeKind::Inside);
+        ui.painter().text(egui::pos2(search_box.left() + 18.0, search_box.center().y), egui::Align2::CENTER_CENTER, "\u{E721}", FontId::new(13.5, FontFamily::Name("icons".into())), glass(0.72));
+        let find = egui::Rect::from_min_size(egui::pos2(search_box.left() + 34.0, search_box.center().y - 12.0), vec2(search_box.width() - 46.0, 24.0));
+        let r = ui.put(find, egui::TextEdit::singleline(&mut self.query).frame(egui::Frame::NONE).hint_text("Search movies and series…").desired_width(find.width()).align(egui::Align2::LEFT_CENTER).min_size(find.size()).font(FontId::proportional(14.0)));
         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             let q = self.query.trim().to_string();
             if q.starts_with("http") || q.starts_with("stremio://") { *install = Some(q) } else if !q.is_empty() { act.go = Some(View::Search(q)) }
             self.query.clear();
         }
         if r.gained_focus() || r.clicked() { self.recent = Some(job(ctx, &self.st, "/api/recent", &[], None)); self.recent_open = Some(r.rect) }
-        // the profile avatar: a round initial; click for the profile menu (Switch profile, Settings, Lock)
-        let r = egui::Rect::from_center_size(egui::pos2(caps.right() - 24.0, caps.center().y), vec2(38.0, 38.0));
-        let resp = ui.interact(r, ui.scope_id().with("me"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Profile and settings");
-        avatar_round(ui, r.center(), 16.0, &self.me());
-        if resp.hovered() || self.me_open.is_some() || matches!(self.view, View::Settings) { ui.painter().circle_stroke(r.center(), 18.0, Stroke::new(2.0, pl().text)); }
-        if resp.clicked() { self.me_open = if self.me_open.is_some() { None } else { Some(r) } }
+
+        // Top-right profile avatar button
+        let av_r = egui::Rect::from_center_size(egui::pos2(bar.right() - 20.0, bar.center().y), vec2(40.0, 40.0));
+        let aresp = ui.interact(av_r, ui.scope_id().with("me"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Profile and settings");
+        ui.painter().circle(av_r.center(), 18.5, pl().panel.gamma_multiply(0.84), Stroke::new(1.0, glass(0.14)));
+        avatar_round(ui, av_r.center(), 15.5, &self.me());
+        if aresp.hovered() || self.me_open.is_some() || matches!(self.view, View::Settings) { ui.painter().circle_stroke(av_r.center(), 18.5, Stroke::new(2.0, pl().text)); }
+        if aresp.clicked() { self.me_open = if self.me_open.is_some() { None } else { Some(av_r) } }
+    }
+
+    // Cinema floating bottom navigation dock (White accent squircle active state)
+    fn cinema_dock(&mut self, ctx: &egui::Context, act: &mut Act) {
+        if self.prof_gate { return }
+        let update = matches!(peek(&self.updates), Some(Ok(v)) if !arr(&v).is_empty());
+        let tabs = [("Home", View::Home), ("Browse", View::Discover), ("Live", View::Live), ("Library", View::Library), ("Addons", View::Addons), ("Settings", View::Settings)];
+        egui::Area::new(egui::Id::unique("cinema_dock")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -16.0)).show(ctx, |ui| {
+            let (tab_w, h) = (86.0, 48.0);
+            let w = tabs.len() as f32 * tab_w + 12.0;
+            let (dock, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+            ui.painter().add(egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(150) }.as_shape(dock, 16.0));
+            ui.painter().rect(dock, 16.0, pl().panel.gamma_multiply(0.90), Stroke::new(1.0, glass(0.14)), StrokeKind::Inside);
+            for (i, (label, v)) in tabs.into_iter().enumerate() {
+                let r = egui::Rect::from_min_size(dock.min + vec2(6.0 + i as f32 * tab_w, 6.0), vec2(tab_w, h - 12.0));
+                let resp = ui.interact(r, ui.scope_id().with(("dock_tab", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let on = std::mem::discriminant(&self.view) == std::mem::discriminant(&v);
+                let bg = if on { pl().accent } else if resp.hovered() { glass(0.12) } else { Color32::TRANSPARENT };
+                let fg = if on { pl().on_accent } else if resp.hovered() { pl().text } else { glass(0.74) };
+                if bg != Color32::TRANSPARENT { ui.painter().rect_filled(r, 11.0, bg); }
+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, FontId::new(13.5, FontFamily::Name("bold".into())), fg);
+                if update && v == View::Addons { ui.painter().circle_filled(egui::pos2(r.right() - 10.0, r.top() + 8.0), 4.0, pl().mark); }
+                if resp.clicked() { act.go = Some(v) }
+            }
+        });
     }
 
     // Boreal left docked sidebar: brand mark, vertical pill nav, bottom profile card
@@ -2056,7 +2077,7 @@ impl eframe::App for App {
             let mut scroll = egui::ScrollArea::vertical().auto_shrink(false);
             if std::mem::take(&mut self.to_top) { scroll = scroll.vertical_scroll_offset(0.0) }
             // the margin is inside the scroll area, so its bar runs along the window edge and not over the page
-            let scrolled = scroll.show(ui, |ui| egui::Frame::new().inner_margin(egui::Margin::symmetric(side, 0)).show(ui, |ui| match self.view.clone() {
+            let scrolled = scroll.show(ui, |ui| egui::Frame::new().inner_margin(egui::Margin::symmetric(side, 0)).show(ui, |ui| { match self.view.clone() {
                 View::Profiles => self.who(ui, ctx),
                 View::Home => {
                     let cont: Vec<Value> = arr(&lib).iter().filter(|i| !s(i, "lastVideo").is_empty() && i["progress"][s(i, "lastVideo")]["watched"] != true).cloned().collect();
@@ -2099,15 +2120,20 @@ impl eframe::App for App {
                                 ui.add_space(14.0);
                             } else {
                                 self.back = Some((if backdrop.starts_with("http") { backdrop } else { s(m, "poster").to_string() }, 0.0));
-                                Self::hero(ui, &mut act, &featured, &mut self.featured, best, (panel.height() - 146.0).max(330.0));
+                                Self::hero(ui, &mut act, &featured, &mut self.featured, best, (panel.height() - 180.0).max(310.0));
                             }
                         }
                     }
-                    Self::provider_tiles(ui, &mut act);
+                    let cinema = !is_boreal() && !is_harbor();
+                    if !cinema { Self::provider_tiles(ui, &mut act); }
                     if !cont.is_empty() {
-                        ui.add_space(14.0);
+                        ui.add_space(if cinema { 6.0 } else { 14.0 });
                         Self::heading(ui, "Continue Watching", None, 0);
                         egui::ScrollArea::horizontal().id_salt("cont").show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, &cont, &lib, true)); });
+                    }
+                    if cinema {
+                        ui.add_space(14.0);
+                        Self::provider_tiles(ui, &mut act);
                     }
                     let watchlist = self.server_row("/api/trakt/watchlist");
                     if !arr(&watchlist).is_empty() {
@@ -2752,11 +2778,14 @@ impl eframe::App for App {
                     if let Some(Ok(_)) = &meta { self.more_like(ctx, ui, &mut act, &typ, &id, &lib) }
                     if let Some((vid, label)) = play { self.streams = Some((vid.clone(), label, job(ctx, &self.st, "/api/streams", &[("type", &typ), ("id", &vid)], None))) }
                 }
+            }
+            if !is_boreal() && !is_harbor() { ui.add_space(86.0); }
             }));
             if let Some((_, dim)) = &mut self.back { *dim = dim.max((scrolled.state.clamped_offset().y / 400.0).min(0.85)) }
             if self.back != shown { ctx.request_repaint() } // it is painted before the page is, so a change shows on the next frame
         });
 
+        if !is_boreal() && !is_harbor() { self.cinema_dock(ctx, &mut act); }
         self.me_menu(ctx, &mut act);
         self.recent_menu(ctx, &mut act);
         if let Some(m) = act.inspect { self.inspect = Some(m) }

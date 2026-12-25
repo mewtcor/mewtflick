@@ -7,7 +7,7 @@ A fast, lightweight native desktop media player written in Rust (`egui` + `libmp
 - **Native & lightweight:** Built in Rust with `eframe`/`egui` (`glow`) and embedded `libmpv` — no Electron or browser engine overhead.
 - **Stremio-compatible addons:** Install community, official, or custom Stremio addons (Torrentio, Comet, MediaFusion, OpenSubtitles, Kitsu, etc.) with Real-Debrid, TorBox, AllDebrid, Premiumize, or direct streams.
 - **Local Profiles & Parental Controls:** Create multiple viewer profiles with PBKDF2-hashed 4-digit PINs and **Adult / Teen / Kids** age tiers powered by TMDB certifications (prioritizing your configured region), with Parent PIN temporary unlocks and per-profile allow/block overrides.
-- **Three built-in themes:** **Cinema** (dark floating capsule + full-bleed hero), **Boreal** (light Alpine Sky & Seafoam Emerald with left sidebar and Quick Inspect), and **Harbor** (classic deep teal & amber).
+- **Three built-in themes:** **Cinema** (dark midnight obsidian with unobstructed hero artwork, top-center floating search bar, and floating bottom navigation dock), **Boreal** (light Alpine Sky & Seafoam Emerald with left sidebar and Quick Inspect), and **Harbor** (classic deep teal & amber).
 - **Rich playback:** Hardware-decoded `libmpv` playback, subtitle language preference, automatic English subtitles when a video has no English audio, TheIntroDB skip-intro / up-next auto-play, Trakt watch history & scrobbling, and My List.
 
 ## Requirements (Windows)
