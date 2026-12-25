@@ -1355,27 +1355,43 @@ impl App {
         if aresp.clicked() { self.me_open = if self.me_open.is_some() { None } else { Some(av_r) } }
     }
 
-    // Cinema floating bottom navigation dock (White accent squircle active state)
+    // Cinema tight icon bottom dock: compact icons, only the active tab expands to show its label
     fn cinema_dock(&mut self, ctx: &egui::Context, act: &mut Act) {
         if self.prof_gate { return }
         let update = matches!(peek(&self.updates), Some(Ok(v)) if !arr(&v).is_empty());
-        let tabs = [("Home", View::Home), ("Browse", View::Discover), ("Live", View::Live), ("Library", View::Library), ("Addons", View::Addons), ("Settings", View::Settings)];
-        egui::Area::new(egui::Id::unique("cinema_dock")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -16.0)).show(ctx, |ui| {
-            let (tab_w, h) = (86.0, 48.0);
-            let w = tabs.len() as f32 * tab_w + 12.0;
-            let (dock, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-            ui.painter().add(egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(150) }.as_shape(dock, 16.0));
-            ui.painter().rect(dock, 16.0, pl().panel.gamma_multiply(0.90), Stroke::new(1.0, glass(0.14)), StrokeKind::Inside);
-            for (i, (label, v)) in tabs.into_iter().enumerate() {
-                let r = egui::Rect::from_min_size(dock.min + vec2(6.0 + i as f32 * tab_w, 6.0), vec2(tab_w, h - 12.0));
-                let resp = ui.interact(r, ui.scope_id().with(("dock_tab", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let tabs = [
+            ("\u{E80F}", "Home", View::Home),
+            ("\u{E80A}", "Browse", View::Discover),
+            ("\u{E7F4}", "Live", View::Live),
+            ("\u{E8F1}", "Library", View::Library),
+            ("\u{EA86}", "Addons", View::Addons),
+            ("\u{E713}", "Settings", View::Settings),
+        ];
+        egui::Area::new(egui::Id::unique("cinema_dock")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -14.0)).show(ctx, |ui| {
+            let (h, icon_w, active_w, gap, pad) = (44.0, 38.0, 98.0, 4.0, 6.0);
+            let widths: Vec<f32> = tabs.iter().map(|(_, _, v)| if std::mem::discriminant(&self.view) == std::mem::discriminant(v) { active_w } else { icon_w }).collect();
+            let total_w = pad * 2.0 + widths.iter().sum::<f32>() + gap * (tabs.len() as f32 - 1.0);
+            let (dock, _) = ui.allocate_exact_size(vec2(total_w, h), Sense::hover());
+            ui.painter().add(egui::Shadow { offset: [0, 10], blur: 26, spread: 0, color: Color32::from_black_alpha(150) }.as_shape(dock, 15.0));
+            ui.painter().rect(dock, 15.0, pl().panel.gamma_multiply(0.90), Stroke::new(1.0, glass(0.14)), StrokeKind::Inside);
+            let mut x = dock.left() + pad;
+            for (i, (icon, label, v)) in tabs.into_iter().enumerate() {
+                let w = widths[i];
+                let r = egui::Rect::from_min_size(egui::pos2(x, dock.top() + 5.0), vec2(w, h - 10.0));
                 let on = std::mem::discriminant(&self.view) == std::mem::discriminant(&v);
+                let resp = ui.interact(r, ui.scope_id().with(("dock_tab", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label);
                 let bg = if on { pl().accent } else if resp.hovered() { glass(0.12) } else { Color32::TRANSPARENT };
-                let fg = if on { pl().on_accent } else if resp.hovered() { pl().text } else { glass(0.74) };
-                if bg != Color32::TRANSPARENT { ui.painter().rect_filled(r, 11.0, bg); }
-                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, FontId::new(13.5, FontFamily::Name("bold".into())), fg);
-                if update && v == View::Addons { ui.painter().circle_filled(egui::pos2(r.right() - 10.0, r.top() + 8.0), 4.0, pl().mark); }
+                let fg = if on { pl().on_accent } else if resp.hovered() { pl().text } else { glass(0.72) };
+                if bg != Color32::TRANSPARENT { ui.painter().rect_filled(r, 10.0, bg); }
+                if on {
+                    ui.painter().text(egui::pos2(r.left() + 18.0, r.center().y), egui::Align2::CENTER_CENTER, icon, FontId::new(13.5, FontFamily::Name("icons".into())), fg);
+                    ui.painter().text(egui::pos2(r.left() + 33.0, r.center().y), egui::Align2::LEFT_CENTER, label, FontId::new(13.0, FontFamily::Name("bold".into())), fg);
+                } else {
+                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, icon, FontId::new(14.5, FontFamily::Name("icons".into())), fg);
+                }
+                if update && v == View::Addons { ui.painter().circle_filled(egui::pos2(r.right() - 7.0, r.top() + 7.0), 3.5, pl().mark); }
                 if resp.clicked() { act.go = Some(v) }
+                x += w + gap;
             }
         });
     }
