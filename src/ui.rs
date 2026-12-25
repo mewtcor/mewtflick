@@ -185,10 +185,7 @@ fn format_hm_12h(h: u32, m: u32) -> String {
     let (h12, ap) = match h % 24 { 0 => (12, "AM"), 1..=11 => (h % 24, "AM"), 12 => (12, "PM"), x => (x - 12, "PM") };
     format!("{h12}:{m:02} {ap}")
 }
-fn ends_at_label(rem_secs: f64) -> String {
-    if rem_secs <= 1.0 || !rem_secs.is_finite() { return String::new() }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
-    let target = now + rem_secs.round() as i64;
+fn local_hm(target: i64) -> Option<(u32, u32)> {
     #[repr(C)]
     struct Tm { sec: i32, min: i32, hour: i32, mday: i32, mon: i32, year: i32, wday: i32, yday: i32, isdst: i32 }
     let mut tm = Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wday: 0, yday: 0, isdst: 0 };
@@ -202,7 +199,16 @@ fn ends_at_label(rem_secs: f64) -> String {
         unsafe extern "C" { fn localtime_r(time: *const i64, tm: *mut Tm) -> *mut Tm; }
         unsafe { !localtime_r(&target, &mut tm).is_null() }
     };
-    if ok { format!("Ends at {}", format_hm_12h(tm.hour.max(0) as u32, tm.min.max(0) as u32)) } else { String::new() }
+    ok.then(|| (tm.hour.max(0) as u32, tm.min.max(0) as u32))
+}
+fn local_now_label() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    local_hm(now).map_or_else(String::new, |(h, m)| format_hm_12h(h, m))
+}
+fn ends_at_label(rem_secs: f64) -> String {
+    if rem_secs <= 1.0 || !rem_secs.is_finite() { return String::new() }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    local_hm(now + rem_secs.round() as i64).map_or_else(String::new, |(h, m)| format!("Ends at {}", format_hm_12h(h, m)))
 }
 fn stream_badge(mpv: &crate::player::Mpv) -> String {
     let mut parts: Vec<String> = Vec::new();
@@ -1764,6 +1770,25 @@ impl App {
             if i.key_pressed(egui::Key::ArrowUp) { mpv.cmd(&["add", "volume", "5"]) }
             if i.key_pressed(egui::Key::ArrowDown) { mpv.cmd(&["add", "volume", "-5"]) }
             if i.key_pressed(egui::Key::M) { mpv.cmd(&["cycle", "mute"]) }
+            if i.key_pressed(egui::Key::C) {
+                let vis = mpv.flag("sub-visibility");
+                mpv.set("sub-visibility", if vis { "no" } else { "yes" });
+                p.toast = Some((format!("Subtitles: {}", if vis { "off" } else { "on" }), Instant::now()));
+            }
+            if i.key_pressed(egui::Key::B) {
+                mpv.cmd(&["cycle", "audio"]);
+                p.toast = Some(("Switched audio track".into(), Instant::now()));
+            }
+            if p.dur > 0.0 {
+                for (d, key) in [egui::Key::Num0, egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9].into_iter().enumerate() {
+                    if i.key_pressed(key) {
+                        let target = (d as f64 / 10.0) * p.dur;
+                        mpv.cmd(&["seek", &target.to_string(), "absolute"]);
+                        p.time = target;
+                        p.toast = Some((format!("Jump to {}%", d * 10), Instant::now()));
+                    }
+                }
+            }
             if i.key_pressed(egui::Key::F) { fs = true }
             if i.key_pressed(egui::Key::T) { want_fix = true }
             for (key, d) in [(egui::Key::OpenBracket, -0.1), (egui::Key::CloseBracket, 0.1)] { if i.key_pressed(key) { let v = mpv.num("audio-delay").unwrap_or(0.0) + d; mpv.set("audio-delay", &format!("{v:.2}")); p.toast = Some((format!("Audio delay {v:+.1} s"), Instant::now())) } }
@@ -1838,6 +1863,12 @@ impl App {
                 _ => {}
             }
             if let Some((msg, at)) = &p.toast { if at.elapsed() < Duration::from_secs(2) { ui.painter().text(rect.center_top() + vec2(0.0, 150.0), egui::Align2::CENTER_CENTER, msg, FontId::new(20.0, FontFamily::Name("bold".into())), Color32::WHITE); } }
+            if self.fullscreen {
+                let now_txt = local_now_label();
+                if !now_txt.is_empty() {
+                    ui.painter().text(rect.right_top() + vec2(-28.0, 26.0), egui::Align2::RIGHT_CENTER, &now_txt, FontId::new(15.0, FontFamily::Name("bold".into())), Color32::from_white_alpha(if show { 215 } else { 115 }));
+                }
+            }
             if !show { ctx.set_cursor_icon(egui::CursorIcon::None); return }
             let pt = ui.painter().clone();
             pt.rect_filled(egui::Rect::from_min_size(rect.min, vec2(rect.width(), 120.0)), 0.0, Color32::from_black_alpha(110));
@@ -1866,6 +1897,18 @@ impl App {
             let frac = if p.dur > 0.0 { (shown / p.dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
             pt.rect_filled(bar, 3.0, Color32::from_white_alpha(60));
             pt.rect_filled(egui::Rect::from_min_max(bar.min, egui::pos2(bar.left() + bar.width() * frac, bar.bottom())), 3.0, accent);
+            if p.dur > 0.0 {
+                if let Some(target) = &p.progress {
+                    for (_, s0, e0) in target.skips.lock().unwrap().iter() {
+                        for &ts in [s0, e0] {
+                            if ts > 5.0 && ts < p.dur - 5.0 {
+                                let tx = bar.left() + bar.width() * (ts / p.dur).clamp(0.0, 1.0) as f32;
+                                pt.rect_filled(egui::Rect::from_center_size(egui::pos2(tx, y), vec2(3.0, 10.0)), 1.5, c(0xffc94d));
+                            }
+                        }
+                    }
+                }
+            }
             pt.circle_filled(egui::pos2(bar.left() + bar.width() * frac, y), 9.0, accent);
             if r.hovered() && p.dur > 0.0 {
                 if let Some(hp) = r.hover_pos() {
@@ -1985,7 +2028,7 @@ impl App {
                             }
                         }); }
                         Pop::Keys => { ui.label(bold("Keyboard Shortcuts").size(17.0).color(Color32::WHITE)); ui.columns(2, |cols| {
-                            for (n, (k, what)) in [("Space", "Play / pause"), ("← →", "Seek 10 s"), ("↑ ↓", "Volume"), ("M", "Mute"), ("F", "Fullscreen"), ("[  ]", "Audio delay −/+ 0.1 s"), ("Z  X", "Subtitle delay −/+ 0.5 s"), ("A", "Aspect: original, 16:9, 4:3, fill"), ("P", "Always on top"), ("S", "Screenshot to Pictures"), ("T", "Try transcoded"), ("H", "This list"), ("Esc", "Back")].into_iter().enumerate() {
+                            for (n, (k, what)) in [("Space", "Play / pause"), ("← →", "Seek 10 s"), ("0–9", "Jump 0%–90%"), ("↑ ↓", "Volume"), ("M", "Mute"), ("C", "Toggle subtitles"), ("B", "Cycle audio"), ("F", "Fullscreen"), ("[  ]", "Audio delay −/+ 0.1 s"), ("Z  X", "Subtitle delay −/+ 0.5 s"), ("A", "Aspect: original, 16:9, 4:3, fill"), ("P", "Always on top"), ("S", "Screenshot to Pictures"), ("T", "Try transcoded"), ("H", "This list"), ("Esc", "Back")].into_iter().enumerate() {
                                 cols[n % 2].horizontal(|ui| { ui.label(bold(k).size(14.0).color(pl().accent)); ui.label(RichText::new(what).size(14.0).color(Color32::WHITE)); });
                             }
                         }); }
@@ -2056,9 +2099,22 @@ impl App {
         let width = ui.available_width();
         title_art(ui, m, vec2(width.min(340.0), 130.0), if width > 500.0 { 40.0 } else { 30.0 });
         ui.add_space(4.0);
-        let genres = if m["genres"].is_array() { join(&m["genres"]) } else { join(&m["genre"]) };
-        let info = [s(m, "releaseInfo"), s(m, "runtime"), &rating_text(m), &genres].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join("   ·   ");
-        ui.add(egui::Label::new(bold(info).color(glass(0.82)).size(13.5)).wrap());
+        let genre_list: Vec<&str> = (if m["genres"].is_array() { arr(&m["genres"]) } else { arr(&m["genre"]) }).iter().filter_map(|v| v.as_str()).collect();
+        let info = [s(m, "releaseInfo"), s(m, "runtime"), &rating_text(m)].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join("   ·   ");
+        if !info.is_empty() { ui.add(egui::Label::new(bold(info).color(glass(0.82)).size(13.5)).wrap()); }
+        if !genre_list.is_empty() {
+            let typ = if s(m, "type") == "series" { "series" } else { "movie" };
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for g in genre_list.iter().take(5) {
+                    let gid = genre_id_for(g, typ);
+                    let resp = ui.add(egui::Button::new(RichText::new(*g).size(12.0).color(glass(0.85))).fill(glass(0.08)).stroke(Stroke::new(1.0, glass(0.14))).corner_radius(999.0).min_size(vec2(0.0, 24.0)));
+                    if !gid.is_empty() && resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Browse {g}")).clicked() {
+                        act.go = Some(View::Collection(format!("{g} {}", if typ == "series" { "series" } else { "movies" }), typ.into(), gid.into(), String::new()));
+                    }
+                }
+            });
+        }
         if !s(m, "tagline").is_empty() { ui.label(RichText::new(s(m, "tagline")).italics().color(pl().weak)); }
         if !s(m, "description").is_empty() { ui.add(egui::Label::new(RichText::new(s(m, "description")).color(glass(0.88)).size(15.0)).wrap()); }
         ui.add_space(12.0);
@@ -2097,7 +2153,7 @@ impl App {
                 ui.horizontal_top(|ui| for person in cast {
                     let name = person.as_str().unwrap_or_else(|| s(person, "name"));
                     if name.is_empty() { continue }
-                    ui.vertical(|ui| {
+                    let cresp = ui.vertical(|ui| {
                         ui.set_width(88.0);
                         let portrait = ["portrait", "photo", "image", "profile"].iter().map(|key| s(person, key)).find(|url| url.starts_with("https://") || url.starts_with("http://"));
                         if let Some(url) = portrait {
@@ -2109,7 +2165,10 @@ impl App {
                             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initials, FontId::proportional(24.0), pl().weak);
                         }
                         ui.add(egui::Label::new(RichText::new(name).size(13.0)).wrap());
-                    });
+                    }).response;
+                    if ui.interact(cresp.rect, ui.scope_id().with(("cast", name)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Search {name}")).clicked() {
+                        act.go = Some(View::Search(name.to_string()));
+                    }
                 });
             });
             ui.add_space(16.0);
