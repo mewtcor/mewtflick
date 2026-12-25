@@ -23,7 +23,13 @@ A fast, lightweight **standalone PC desktop media player** written in Rust (`egu
   - **Cinema** *(default)* — dark Midnight Obsidian with unobstructed full-bleed hero artwork, top-center floating search bar, and a compact expanding bottom navigation dock.
   - **Boreal** — light Alpine Sky & Seafoam Emerald with a left sidebar and docked Quick Inspect panel.
   - **Harbor** — classic deep teal & amber top-bar layout.
-- **Rich `libmpv` playback:** Hardware-decoded playback, stream quality/codec badge & *"Ends at"* finish-time HUD, hover-to-preview seek bar with intro/recap/credits markers, subtitle language & delay controls, automatic English subtitles when a video has no English audio, TheIntroDB skip-intro / up-next auto-play, Trakt watch history & scrobbling, clickable genres & cast, and My List.
+- **Rich `libmpv` playback:** Hardware-decoded playback, stream quality/codec badge & *"Ends at"* finish-time HUD, hover-to-preview seek bar with intro/recap/credits markers, subtitle language & delay controls, automatic English subtitles when a video has no English audio, TheIntroDB skip-intro / up-next auto-play, Trakt watch history & scrobbling, clickable genres, cast & directors, and My List.
+
+## Streams & Real-Debrid
+
+I recommend getting a **Real-Debrid** API key — it gives the fastest, most reliable cached streams and has a quick one-field setup in **Settings → Accounts**.
+
+That said, MewtFlick is **not locked to Real-Debrid**. If you can't (or prefer not to) use Real-Debrid, you can still use MewtFlick with regular direct-stream addons (or other debrid services like TorBox, AllDebrid, or Premiumize) by installing them under **Addons → Community / Official** or pasting a Stremio `manifest.json` URL. Because I personally use Real-Debrid, I don't maintain a list or guide for finding regular/free stream addons — just note that MewtFlick intentionally has **no built-in BitTorrent engine**, so an addon needs to return direct HTTP/HLS stream URLs (not raw P2P magnet/torrent links) to play.
 
 ## Keyboard & Mouse Shortcuts
 
@@ -39,6 +45,7 @@ A fast, lightweight **standalone PC desktop media player** written in Rust (`egu
 | `Space` / Click | Play / pause |
 | `←` / `→` | Seek −10 s / +10 s |
 | `0`–`9` | Jump to 0%–90% of video |
+| `PgUp` / `PgDn` | Next / previous chapter |
 | `↑` / `↓` or Mouse Wheel | Volume −/+ 5% (up to 130%) |
 | `M` | Mute / unmute |
 | `C` | Toggle subtitles on / off |

@@ -617,6 +617,7 @@ struct App {
     pin: Option<PinPad>,
     query: String,
     focus_search: bool,
+    app_update: Option<Arc<Mutex<Option<Result<String, String>>>>>,
     library: Option<Job>,
     age_overrides: Option<Job>,            // Settings > Profiles > Title overrides (/api/age/overrides)
     ov_prof: String,
@@ -770,7 +771,7 @@ pub fn run(st: Shared) {
         let saved_kind: &'static str = match saved["addonsKind"].as_str() { Some("movie") => "movie", Some("series") => "series", Some("other") => "other", _ => "" };
         let profiles = core::api(&st, "/api/profiles", &HashMap::new(), None).ok().flatten().unwrap_or(Value::Null);
         let gate = profiles["ask"] == true; // more than one profile, or a locked main one: ask who is watching first
-        let mut app = App { st, view: View::Home, inspect: None, profs: None, prof_list: profiles, back: None, me_open: None, prof_gate: gate, prof_new: String::new(), prof_edit: None, prof_confirm: None, pin: None, query: String::new(), focus_search: false, library: None, age_overrides: None, ov_prof: String::new(), ov_key: String::new(), ov_is_series: false, mylist: None, mylist_last: Value::Null, lib_poll: None, lib_at: std::time::Instant::now(), catalogs: None, rows: HashMap::new(), more: HashMap::new(), disc: 0, browse_mode: 0, browse_type: "movie", browse_genre: String::new(), browse_provider: String::new(), browse_sort: String::new(), browse_page: 1, browse_pages: 1, browse_anime_cat: String::new(), browse_anime_step: 0, browse_job: None, page: None, season: None, quality: "", featured: 0, feature_mix: None, feature_random: RandomState::new(), hero: None, hero_art: None, similar: None, to_top: false, streams: None, addon_url: String::new(), catalogues: [None, None], addon_tab: saved_tab, addon_kind: saved_kind, addon_limit: 30, addon_key: (usize::MAX, "", String::new()), addon_q: String::new(), cfg_open: None, cfg_err: None, shared: None, config_new: None, updates: None, updates_at: std::time::Instant::now(), catalogues_stale: false, configuring: None, tmdb_key: String::new(), rd_key: String::new(), settings_tab: 0, coll_sort: String::new(), coll_page: 1, coll_pages: 1, coll_step: 0, trend_rows: HashMap::new(), srv_rows: HashMap::new(), recent: None, recent_open: None, next_settings: None, rd_settings: None, tmdb_settings: None, trakt_id: String::new(), trakt_secret: String::new(), trakt_settings: None, sub_settings: None, trakt_code: None, trakt_polled: std::time::Instant::now(), status: Arc::default(), pending: Arc::default(), player: None, fullscreen: false, on_top: false, after: None };
+        let mut app = App { st, view: View::Home, inspect: None, profs: None, prof_list: profiles, back: None, me_open: None, prof_gate: gate, prof_new: String::new(), prof_edit: None, prof_confirm: None, pin: None, query: String::new(), focus_search: false, app_update: None, library: None, age_overrides: None, ov_prof: String::new(), ov_key: String::new(), ov_is_series: false, mylist: None, mylist_last: Value::Null, lib_poll: None, lib_at: std::time::Instant::now(), catalogs: None, rows: HashMap::new(), more: HashMap::new(), disc: 0, browse_mode: 0, browse_type: "movie", browse_genre: String::new(), browse_provider: String::new(), browse_sort: String::new(), browse_page: 1, browse_pages: 1, browse_anime_cat: String::new(), browse_anime_step: 0, browse_job: None, page: None, season: None, quality: "", featured: 0, feature_mix: None, feature_random: RandomState::new(), hero: None, hero_art: None, similar: None, to_top: false, streams: None, addon_url: String::new(), catalogues: [None, None], addon_tab: saved_tab, addon_kind: saved_kind, addon_limit: 30, addon_key: (usize::MAX, "", String::new()), addon_q: String::new(), cfg_open: None, cfg_err: None, shared: None, config_new: None, updates: None, updates_at: std::time::Instant::now(), catalogues_stale: false, configuring: None, tmdb_key: String::new(), rd_key: String::new(), settings_tab: 0, coll_sort: String::new(), coll_page: 1, coll_pages: 1, coll_step: 0, trend_rows: HashMap::new(), srv_rows: HashMap::new(), recent: None, recent_open: None, next_settings: None, rd_settings: None, tmdb_settings: None, trakt_id: String::new(), trakt_secret: String::new(), trakt_settings: None, sub_settings: None, trakt_code: None, trakt_polled: std::time::Instant::now(), status: Arc::default(), pending: Arc::default(), player: None, fullscreen: false, on_top: false, after: None };
         app.go(&cc.egui_ctx, if gate { View::Profiles } else { View::Home });
         Ok(Box::new(app))
     }));
@@ -1070,6 +1071,39 @@ impl App {
                 row(ui, true, |ui| ui.horizontal(|ui| {
                     ui.vertical(|ui| { ui.label(bold("MewtFlick").size(14.5)); ui.label(RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION"))).color(pl().weak).size(12.5)); });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.add(egui::Image::new(egui::include_image!("../assets/tmdb.png")).maintain_aspect_ratio(true).max_width(100.0)); });
+                }));
+                row(ui, false, |ui| ui.horizontal_wrapped(|ui| {
+                    let state = self.app_update.as_ref().and_then(|c| c.lock().unwrap().clone());
+                    let busy = self.app_update.is_some() && state.is_none();
+                    if ui.add_enabled(!busy, plain_btn(if busy { "Checking…" } else { "Check for updates" })).clicked() {
+                        let cell = Arc::new(Mutex::new(None));
+                        self.app_update = Some(cell.clone());
+                        let ctx = ctx.clone();
+                        thread::spawn(move || {
+                            let res = ureq::get("https://api.github.com/repos/mewtcor/mewtflick/releases/latest")
+                                .header("User-Agent", "MewtFlick")
+                                .config().timeout_global(Some(Duration::from_secs(10))).build().call()
+                                .map_err(|_| "Could not reach GitHub".to_string())
+                                .and_then(|mut r| r.body_mut().read_to_string().map_err(|_| "Invalid response".to_string()))
+                                .and_then(|s| serde_json::from_str::<Value>(&s).map_err(|_| "Invalid response".to_string()))
+                                .and_then(|v| v["tag_name"].as_str().map(str::to_owned).ok_or_else(|| "No releases found".to_string()));
+                            *cell.lock().unwrap() = Some(res);
+                            ctx.request_repaint();
+                        });
+                    }
+                    match state {
+                        Some(Ok(tag)) => {
+                            let cur = env!("CARGO_PKG_VERSION");
+                            if tag.trim_start_matches('v') == cur {
+                                ui.label(RichText::new(format!("Up to date (v{cur})")).color(pl().green).size(13.0));
+                            } else {
+                                ui.label(bold(format!("Update available: {tag}")).color(pl().accent).size(13.0));
+                                ui.hyperlink_to("Open GitHub Releases", "https://github.com/mewtcor/mewtflick/releases/latest");
+                            }
+                        }
+                        Some(Err(e)) => { ui.label(RichText::new(e).color(pl().warn).size(13.0)); }
+                        None => {}
+                    }
                 }));
                 row(ui, false, |ui| { ui.label(RichText::new("This product uses the TMDB API but is not endorsed or certified by TMDB.").color(pl().weak).size(12.5)); });
                 row(ui, false, |ui| {
@@ -1779,6 +1813,13 @@ impl App {
                 mpv.cmd(&["cycle", "audio"]);
                 p.toast = Some(("Switched audio track".into(), Instant::now()));
             }
+            for (key, delta, fallback) in [(egui::Key::PageUp, "1", "Next chapter"), (egui::Key::PageDown, "-1", "Previous chapter")] {
+                if i.key_pressed(key) {
+                    mpv.cmd(&["add", "chapter", delta]);
+                    let ch = mpv.get("chapter-metadata/title").filter(|s| !s.trim().is_empty()).unwrap_or_else(|| fallback.into());
+                    p.toast = Some((format!("Chapter: {ch}"), Instant::now()));
+                }
+            }
             if p.dur > 0.0 {
                 for (d, key) in [egui::Key::Num0, egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9].into_iter().enumerate() {
                     if i.key_pressed(key) {
@@ -2028,7 +2069,7 @@ impl App {
                             }
                         }); }
                         Pop::Keys => { ui.label(bold("Keyboard Shortcuts").size(17.0).color(Color32::WHITE)); ui.columns(2, |cols| {
-                            for (n, (k, what)) in [("Space", "Play / pause"), ("← →", "Seek 10 s"), ("0–9", "Jump 0%–90%"), ("↑ ↓", "Volume"), ("M", "Mute"), ("C", "Toggle subtitles"), ("B", "Cycle audio"), ("F", "Fullscreen"), ("[  ]", "Audio delay −/+ 0.1 s"), ("Z  X", "Subtitle delay −/+ 0.5 s"), ("A", "Aspect: original, 16:9, 4:3, fill"), ("P", "Always on top"), ("S", "Screenshot to Pictures"), ("T", "Try transcoded"), ("H", "This list"), ("Esc", "Back")].into_iter().enumerate() {
+                            for (n, (k, what)) in [("Space", "Play / pause"), ("← →", "Seek 10 s"), ("0–9", "Jump 0%–90%"), ("PgUp / PgDn", "Next / previous chapter"), ("↑ ↓", "Volume"), ("M", "Mute"), ("C", "Toggle subtitles"), ("B", "Cycle audio"), ("F", "Fullscreen"), ("[  ]", "Audio delay −/+ 0.1 s"), ("Z  X", "Subtitle delay −/+ 0.5 s"), ("A", "Aspect: original, 16:9, 4:3, fill"), ("P", "Always on top"), ("S", "Screenshot to Pictures"), ("T", "Try transcoded"), ("H", "This list"), ("Esc", "Back")].into_iter().enumerate() {
                                 cols[n % 2].horizontal(|ui| { ui.label(bold(k).size(14.0).color(pl().accent)); ui.label(RichText::new(what).size(14.0).color(Color32::WHITE)); });
                             }
                         }); }
@@ -2181,9 +2222,18 @@ impl App {
             egui::Frame::new().fill(pl().panel.gamma_multiply(0.82)).stroke(Stroke::new(1.0, glass(0.12))).corner_radius(18.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (i, (label, text)) in facts.iter().enumerate() {
-                    row(ui, i == 0, |ui| ui.horizontal(|ui| {
+                    row(ui, i == 0, |ui| ui.horizontal_wrapped(|ui| {
                         ui.add_sized(vec2(80.0, 16.0), egui::Label::new(RichText::new(*label).color(pl().weak).size(13.0)).halign(egui::Align::Min));
-                        ui.add(egui::Label::new(bold(text.as_str()).size(13.5)).wrap());
+                        if matches!(*label, "Director" | "Creator") {
+                            for (j, person) in text.split(',').map(str::trim).filter(|s| !s.is_empty()).enumerate() {
+                                if j > 0 { ui.label(RichText::new("·").color(pl().weak).size(13.0)); }
+                                if ui.add(egui::Label::new(bold(person).size(13.5)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Search {person}")).clicked() {
+                                    act.go = Some(View::Search(person.to_string()));
+                                }
+                            }
+                        } else {
+                            ui.add(egui::Label::new(bold(text.as_str()).size(13.5)).wrap());
+                        }
                     }));
                 }
             });
