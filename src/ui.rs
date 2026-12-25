@@ -181,6 +181,46 @@ const BACK: &str = "\u{E76B}"; const FULL: &str = "\u{E740}"; const WINDOWED: &s
 const NEXT: &str = "\u{E893}"; const VOL: &str = "\u{E767}"; const MUTE: &str = "\u{E74F}";
 fn icon(pt: &egui::Painter, at: egui::Pos2, glyph: &str, size: f32) { pt.text(at, egui::Align2::CENTER_CENTER, glyph, FontId::new(size, FontFamily::Name("icons".into())), Color32::WHITE); }
 fn clock(t: f64) -> String { let t = t.max(0.0) as u64; format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60) }
+fn format_hm_12h(h: u32, m: u32) -> String {
+    let (h12, ap) = match h % 24 { 0 => (12, "AM"), 1..=11 => (h % 24, "AM"), 12 => (12, "PM"), x => (x - 12, "PM") };
+    format!("{h12}:{m:02} {ap}")
+}
+fn ends_at_label(rem_secs: f64) -> String {
+    if rem_secs <= 1.0 || !rem_secs.is_finite() { return String::new() }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    let target = now + rem_secs.round() as i64;
+    #[repr(C)]
+    struct Tm { sec: i32, min: i32, hour: i32, mday: i32, mon: i32, year: i32, wday: i32, yday: i32, isdst: i32 }
+    let mut tm = Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wday: 0, yday: 0, isdst: 0 };
+    #[cfg(windows)]
+    let ok = {
+        unsafe extern "C" { fn _localtime64_s(tm: *mut Tm, time: *const i64) -> i32; }
+        unsafe { _localtime64_s(&mut tm, &target) == 0 }
+    };
+    #[cfg(not(windows))]
+    let ok = {
+        unsafe extern "C" { fn localtime_r(time: *const i64, tm: *mut Tm) -> *mut Tm; }
+        unsafe { !localtime_r(&target, &mut tm).is_null() }
+    };
+    if ok { format!("Ends at {}", format_hm_12h(tm.hour.max(0) as u32, tm.min.max(0) as u32)) } else { String::new() }
+}
+fn stream_badge(mpv: &crate::player::Mpv) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(h) = mpv.num("video-params/h") {
+        let q = if h >= 2000.0 { "4K" } else if h >= 1000.0 { "1080p" } else if h >= 680.0 { "720p" } else if h > 0.0 { "SD" } else { "" };
+        if !q.is_empty() { parts.push(q.into()); }
+    }
+    if let Some(vc) = mpv.get("video-codec-name") {
+        let v = match vc.to_lowercase().as_str() { "hevc" | "h265" => "HEVC", "h264" | "avc" => "H.264", "av1" => "AV1", "vp9" => "VP9", _ => "" };
+        if !v.is_empty() { parts.push(v.into()); }
+    }
+    if let Some(ac) = mpv.get("audio-codec-name") {
+        let a = match ac.to_lowercase().as_str() { "eac3" => "EAC3", "ac3" => "AC3", "aac" => "AAC", "opus" => "Opus", "truehd" => "TrueHD", "dts" => "DTS", "flac" => "FLAC", _ => "" };
+        let ch = match mpv.num("audio-params/channel-count").unwrap_or(0.0) as u32 { 8 => " 7.1", 6 => " 5.1", 2 => " 2.0", _ => "" };
+        if !a.is_empty() { parts.push(format!("{a}{ch}")); }
+    }
+    parts.join(" · ")
+}
 
 type Job = Arc<Mutex<Option<Result<Value, String>>>>;
 #[derive(Default)]
@@ -685,8 +725,33 @@ fn apply(ctx: &egui::Context) {
     ctx.all_styles_mut(|st| { st.interaction.selectable_labels = false; st.spacing.item_spacing = vec2(10.0, 8.0); st.spacing.button_padding = vec2(12.0, 6.0); });
 }
 
+fn app_icon() -> egui::IconData {
+    let (w, h) = (64usize, 64usize);
+    let mut rgba = vec![0u8; w * h * 4];
+    let (cx, cy) = (31.5f32, 31.5f32);
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x as f32, y as f32);
+            let dx = (fx - cx).abs() - 18.0;
+            let dy = (fy - cy).abs() - 18.0;
+            let sd = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - 12.0;
+            let i = (y * w + x) * 4;
+            if sd <= 0.5 {
+                let a = ((0.5 - sd).clamp(0.0, 1.0) * 255.0) as u8;
+                let mut col = [9u8, 11, 16, a];
+                let dist = (fx - cx).hypot(fy - cy);
+                if dist <= 18.0 { col = [255, 77, 94, a]; }
+                let (px, py) = (fx - 27.0, fy - cy);
+                if px >= 0.0 && px <= 14.0 && py.abs() <= (14.0 - px) * 0.62 { col = [255, 255, 255, a]; }
+                rgba[i..i + 4].copy_from_slice(&col);
+            }
+        }
+    }
+    egui::IconData { rgba, width: w as u32, height: h as u32 }
+}
+
 pub fn run(st: Shared) {
-    let opts = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 660.0]).with_position([40.0, 20.0]).with_maximized(true).with_title("MewtFlick"), renderer: eframe::Renderer::Glow, ..Default::default() };
+    let opts = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 660.0]).with_position([40.0, 20.0]).with_maximized(true).with_icon(app_icon()).with_title("MewtFlick"), renderer: eframe::Renderer::Glow, ..Default::default() };
     let _ = eframe::run_native("MewtFlick", opts, Box::new(move |cc| {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let saved = std::fs::read_to_string("theme.txt").map(|t| theme_index(&t)).unwrap_or(0);
@@ -1718,7 +1783,13 @@ impl App {
                 p.toast = Some(("Screenshot saved to Pictures".into(), Instant::now()));
             }
             if i.key_pressed(egui::Key::H) { p.pop = if p.pop == Pop::Keys { Pop::None } else { Pop::Keys } }
-            if i.key_pressed(egui::Key::Escape) { if self.fullscreen { fs = true } else { back = true } }
+            if i.key_pressed(egui::Key::Escape) || i.pointer.button_pressed(egui::PointerButton::Extra1) { if self.fullscreen { fs = true } else { back = true } }
+            if p.pop == Pop::None && i.smooth_scroll_delta.y.abs() > 0.1 {
+                let step = if i.smooth_scroll_delta.y > 0.0 { 5.0 } else { -5.0 };
+                let v = (mpv.num("volume").unwrap_or(100.0) + step).clamp(0.0, 130.0);
+                mpv.set("volume", &format!("{v:.0}"));
+                p.toast = Some((format!("Volume {v:.0}%"), Instant::now()));
+            }
         });
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(root, |ui| {
@@ -1776,7 +1847,11 @@ impl App {
             let b = egui::Rect::from_center_size(rect.min + vec2(50.0, 60.0), vec2(48.0, 48.0));
             icon(&pt, b.center(), BACK, 30.0);
             if ui.interact(b, ui.scope_id().with("back"), Sense::click()).clicked() { back = true }
-            pt.text(rect.min + vec2(100.0, 60.0), egui::Align2::LEFT_CENTER, &p.title, font(22.0), white);
+            pt.text(rect.min + vec2(100.0, 52.0), egui::Align2::LEFT_CENTER, &p.title, font(22.0), white);
+            let badge = stream_badge(&mpv);
+            if !badge.is_empty() {
+                pt.text(rect.min + vec2(100.0, 78.0), egui::Align2::LEFT_CENTER, &badge, FontId::proportional(13.0), Color32::from_white_alpha(175));
+            }
             let f = egui::Rect::from_center_size(rect.right_top() + vec2(-50.0, 60.0), vec2(48.0, 48.0));
             icon(&pt, f.center(), if self.fullscreen { WINDOWED } else { FULL }, 26.0);
             if ui.interact(f, ui.scope_id().with("fs"), Sense::click()).clicked() { fs = true }
@@ -1792,8 +1867,21 @@ impl App {
             pt.rect_filled(bar, 3.0, Color32::from_white_alpha(60));
             pt.rect_filled(egui::Rect::from_min_max(bar.min, egui::pos2(bar.left() + bar.width() * frac, bar.bottom())), 3.0, accent);
             pt.circle_filled(egui::pos2(bar.left() + bar.width() * frac, y), 9.0, accent);
+            if r.hovered() && p.dur > 0.0 {
+                if let Some(hp) = r.hover_pos() {
+                    let ht = ((hp.x - bar.left()) / bar.width()).clamp(0.0, 1.0) as f64 * p.dur;
+                    let hx = hp.x.clamp(bar.left() + 42.0, bar.right() - 42.0);
+                    let pill = egui::Rect::from_center_size(egui::pos2(hx, y - 26.0), vec2(78.0, 24.0));
+                    pt.rect_filled(pill, 12.0, Color32::from_black_alpha(210));
+                    pt.text(pill.center(), egui::Align2::CENTER_CENTER, clock(ht), FontId::new(12.5, FontFamily::Name("bold".into())), white);
+                }
+            }
             pt.text(egui::pos2(rect.left() + 28.0, y), egui::Align2::LEFT_CENTER, clock(shown), font(16.0), white);
             pt.text(egui::pos2(rect.right() - 28.0, y), egui::Align2::RIGHT_CENTER, clock(p.dur), font(16.0), white);
+            let ends = ends_at_label((p.dur - shown).max(0.0));
+            if !ends.is_empty() {
+                pt.text(egui::pos2(rect.right() - 28.0, y - 22.0), egui::Align2::RIGHT_CENTER, &ends, FontId::proportional(13.0), Color32::from_white_alpha(180));
+            }
 
             // bottom row: play/pause, volume, speed / subtitles / audio
             let y2 = rect.bottom() - 48.0;
@@ -1945,6 +2033,7 @@ impl App {
             mpv.request_stop();
         }
         if p.closing && mpv.freed() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title("MewtFlick".into()));
             if self.fullscreen { self.fullscreen = false; ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false)) }
             if self.on_top { self.on_top = false; ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal)) }
             if p.progress.is_some() {
@@ -1993,6 +2082,9 @@ impl App {
             let text = if list_busy { "Updating My List…" } else if saved { "✓ My List" } else { "+ My List" };
             if ui.add_enabled(!list_busy && !self.mylist_last.is_null(), glass_btn(text)).clicked() {
                 act.list = Some(if saved { json!({ "remove": m["id"] }) } else { json!({ "add": m }) });
+            }
+            if peek(&self.library).and_then(|r| r.ok()).is_some_and(|lib| lib[s(m, "id")].is_object()) {
+                if ui.add(glass_btn("✕ Remove progress")).clicked() { act.remove = Some(s(m, "id").to_string()) }
             }
             }
         });
@@ -2101,6 +2193,7 @@ impl eframe::App for App {
             if *self.status.lock().unwrap() == "Opening player…" { ctx.request_repaint_after(std::time::Duration::from_millis(100)) } // the play thread can't wake egui itself
             let ready = self.pending.lock().unwrap().take();
             if let Some((mpv, title, progress, next)) = ready {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("MewtFlick — {title}")));
                 self.player = Some(Player { next, advance: false, mpv, progress, title, time: 0.0, dur: 0.0, saved: Instant::now(), moved: Instant::now(), pop: Pop::None, sub_lang: None, scrub: None, closing: false, src: None, started: false, fix: None, note: String::new(), toast: None, aspect: 0, auto: core::auto_next(&self.st), nx_off: false, nx_at: None, scrob: "" });
             }
         }
@@ -2110,7 +2203,7 @@ impl eframe::App for App {
             ctx.input(|i| {
                 if !ctx.egui_wants_keyboard_input() && (i.key_pressed(egui::Key::Slash) || (i.modifiers.command && i.key_pressed(egui::Key::K))) {
                     self.focus_search = true;
-                } else if !ctx.egui_wants_keyboard_input() && i.key_pressed(egui::Key::Escape) {
+                } else if (!ctx.egui_wants_keyboard_input() && i.key_pressed(egui::Key::Escape)) || i.pointer.button_pressed(egui::PointerButton::Extra1) {
                     if self.me_open.is_some() { self.me_open = None }
                     else if self.recent_open.is_some() { self.recent_open = None }
                     else if self.inspect.is_some() { self.inspect = None }
