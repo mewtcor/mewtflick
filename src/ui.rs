@@ -2200,10 +2200,11 @@ impl eframe::App for App {
         if self.player.is_some() { self.player_ui(root, ctx); return }
         let mut act = Act::default();
         if self.pin.is_none() && !self.prof_gate {
+            let wants_kb = ctx.egui_wants_keyboard_input();
             ctx.input(|i| {
-                if !ctx.egui_wants_keyboard_input() && (i.key_pressed(egui::Key::Slash) || (i.modifiers.command && i.key_pressed(egui::Key::K))) {
+                if !wants_kb && (i.key_pressed(egui::Key::Slash) || (i.modifiers.command && i.key_pressed(egui::Key::K))) {
                     self.focus_search = true;
-                } else if (!ctx.egui_wants_keyboard_input() && i.key_pressed(egui::Key::Escape)) || i.pointer.button_pressed(egui::PointerButton::Extra1) {
+                } else if (!wants_kb && i.key_pressed(egui::Key::Escape)) || i.pointer.button_pressed(egui::PointerButton::Extra1) {
                     if self.me_open.is_some() { self.me_open = None }
                     else if self.recent_open.is_some() { self.recent_open = None }
                     else if self.inspect.is_some() { self.inspect = None }
