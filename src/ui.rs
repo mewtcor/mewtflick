@@ -8,8 +8,41 @@ use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-// Genre pills: (name, TMDB movie genre id, TMDB TV genre id). TV has its own ids and no Thriller or Horror, so those two have no series list.
-const GENRES: [(&str, &str, &str); 7] = [("Action", "28", "10759"), ("Sci-Fi", "878", "10765"), ("Thriller", "53", ""), ("Comedy", "35", "35"), ("Drama", "18", "18"), ("Horror", "27", ""), ("Adventure", "12", "10759")];
+// Genre pills: (name, TMDB movie genre id, TMDB TV genre id). Empty string = TMDB has no matching genre for that type.
+const GENRES: [(&str, &str, &str); 13] = [
+    ("Action", "28", "10759"),
+    ("Adventure", "12", "10759"),
+    ("Animation", "16", "16"),
+    ("Comedy", "35", "35"),
+    ("Crime", "80", "80"),
+    ("Documentary", "99", "99"),
+    ("Drama", "18", "18"),
+    ("Fantasy", "14", "10765"),
+    ("Horror", "27", ""),
+    ("Mystery", "9648", "9648"),
+    ("Romance", "10749", ""),
+    ("Sci-Fi", "878", "10765"),
+    ("Thriller", "53", ""),
+];
+// Streaming services: (name, TMDB watch-provider id, colour, TMDB logo, default list type). Shared by Home tiles and Browse's Service filter.
+const PROVIDERS: [(&str, &str, u32, &str, &str); 13] = [
+    ("Netflix", "8", 0xe50914, "/rK1KljqmbvO9HQa1PBFLILWah72.png", "movie"),
+    ("Prime Video", "9", 0x00a8e1, "/gMZdpavHmxFNnLpMHwVxfqeux2g.png", "movie"),
+    ("Apple TV+", "350", 0xa2aaad, "/9icYBfYFcwgCbky5VdGUIKJ4C5i.png", "movie"),
+    ("Disney+", "337", 0x2f5bff, "/5eZ872CghnHFLB1j8grszbrx0dx.png", "movie"),
+    ("Hulu", "15", 0x1ce783, "/44uAnmSqvA4yBOdbPWN8YgQHjWm.png", "movie"),
+    ("Max", "1899", 0x5a2bff, "/skypuy7SXuugIQeYg0IglmzoKaS.png", "movie"),
+    ("Paramount+", "531", 0x0064ff, "/uPWQPyF4nqwtfPNmGcFcenU57HG.png", "movie"),
+    ("Peacock", "386", 0xf2c200, "/a1UIdq5BrkcAxnxcUhFsNbXnxeu.png", "movie"),
+    ("Crunchyroll", "283", 0xf47521, "/uFL3c4Cq8M6WoLymlC5Y8bmGytV.png", "series"),
+    ("Tubi", "73", 0xfa5a3c, "", "movie"),
+    ("Shudder", "99", 0xe03a3a, "", "movie"),
+    ("Mubi", "11", 0x3a3f4a, "", "movie"),
+    ("HIDIVE", "430", 0x00aeef, "", "series"),
+];
+fn genre_id_for(name: &str, typ: &str) -> &'static str {
+    GENRES.iter().find(|g| g.0 == name).map_or("", |g| if typ == "series" { g.2 } else { g.1 })
+}
 // The Collection for the other media type (movie <-> series), with the genre id mapped between TMDB's movie and TV ids; None when the genre has no equivalent.
 fn coll_switch(typ: &str, genre: &str, provider: &str, title: &str) -> Option<View> {
     let (to, label) = if typ == "movie" { ("series", "series") } else { ("movie", "movies") };
@@ -548,7 +581,17 @@ struct App {
     catalogs: Option<Job>,
     rows: HashMap<usize, Job>,             // catalog rows stay cached across visits
     more: HashMap<usize, More>,
-    disc: usize,                           // catalog shown on Discover
+    disc: usize,                           // catalog shown on Browse > Catalogues
+    browse_mode: usize,                    // Browse tab: 0 = Discover, 1 = Catalogues
+    browse_type: &'static str,             // Discover type: "movie", "series", or "anime"
+    browse_genre: String,                  // Discover genre name ("" = All)
+    browse_provider: String,               // Discover TMDB watch-provider id ("" = All Services)
+    browse_sort: String,                   // Discover sort ("" = default: trending if unfiltered, else popular)
+    browse_page: u32,
+    browse_pages: u32,
+    browse_anime_cat: String,
+    browse_anime_step: usize,
+    browse_job: Option<Job>,
     page: Option<Job>,                     // search results / meta / addons, whichever the view needs
     season: Option<i64>,
     quality: &'static str,                 // quality chip on the sources drawer ("" = all)
@@ -654,7 +697,7 @@ pub fn run(st: Shared) {
         let saved_kind: &'static str = match saved["addonsKind"].as_str() { Some("movie") => "movie", Some("series") => "series", Some("other") => "other", _ => "" };
         let profiles = core::api(&st, "/api/profiles", &HashMap::new(), None).ok().flatten().unwrap_or(Value::Null);
         let gate = profiles["ask"] == true; // more than one profile, or a locked main one: ask who is watching first
-        let mut app = App { st, view: View::Home, inspect: None, profs: None, prof_list: profiles, back: None, me_open: None, prof_gate: gate, prof_new: String::new(), prof_edit: None, prof_confirm: None, pin: None, query: String::new(), library: None, age_overrides: None, ov_prof: String::new(), ov_key: String::new(), ov_is_series: false, mylist: None, mylist_last: Value::Null, lib_poll: None, lib_at: std::time::Instant::now(), catalogs: None, rows: HashMap::new(), more: HashMap::new(), disc: 0, page: None, season: None, quality: "", featured: 0, feature_mix: None, feature_random: RandomState::new(), hero: None, hero_art: None, similar: None, to_top: false, streams: None, addon_url: String::new(), catalogues: [None, None], addon_tab: saved_tab, addon_kind: saved_kind, addon_limit: 30, addon_key: (usize::MAX, "", String::new()), addon_q: String::new(), cfg_open: None, cfg_err: None, shared: None, config_new: None, updates: None, updates_at: std::time::Instant::now(), catalogues_stale: false, configuring: None, tmdb_key: String::new(), rd_key: String::new(), settings_tab: 0, coll_sort: String::new(), coll_page: 1, coll_pages: 1, coll_step: 0, trend_rows: HashMap::new(), srv_rows: HashMap::new(), recent: None, recent_open: None, next_settings: None, rd_settings: None, tmdb_settings: None, trakt_id: String::new(), trakt_secret: String::new(), trakt_settings: None, sub_settings: None, trakt_code: None, trakt_polled: std::time::Instant::now(), status: Arc::default(), pending: Arc::default(), player: None, fullscreen: false, on_top: false, after: None };
+        let mut app = App { st, view: View::Home, inspect: None, profs: None, prof_list: profiles, back: None, me_open: None, prof_gate: gate, prof_new: String::new(), prof_edit: None, prof_confirm: None, pin: None, query: String::new(), library: None, age_overrides: None, ov_prof: String::new(), ov_key: String::new(), ov_is_series: false, mylist: None, mylist_last: Value::Null, lib_poll: None, lib_at: std::time::Instant::now(), catalogs: None, rows: HashMap::new(), more: HashMap::new(), disc: 0, browse_mode: 0, browse_type: "movie", browse_genre: String::new(), browse_provider: String::new(), browse_sort: String::new(), browse_page: 1, browse_pages: 1, browse_anime_cat: String::new(), browse_anime_step: 0, browse_job: None, page: None, season: None, quality: "", featured: 0, feature_mix: None, feature_random: RandomState::new(), hero: None, hero_art: None, similar: None, to_top: false, streams: None, addon_url: String::new(), catalogues: [None, None], addon_tab: saved_tab, addon_kind: saved_kind, addon_limit: 30, addon_key: (usize::MAX, "", String::new()), addon_q: String::new(), cfg_open: None, cfg_err: None, shared: None, config_new: None, updates: None, updates_at: std::time::Instant::now(), catalogues_stale: false, configuring: None, tmdb_key: String::new(), rd_key: String::new(), settings_tab: 0, coll_sort: String::new(), coll_page: 1, coll_pages: 1, coll_step: 0, trend_rows: HashMap::new(), srv_rows: HashMap::new(), recent: None, recent_open: None, next_settings: None, rd_settings: None, tmdb_settings: None, trakt_id: String::new(), trakt_secret: String::new(), trakt_settings: None, sub_settings: None, trakt_code: None, trakt_polled: std::time::Instant::now(), status: Arc::default(), pending: Arc::default(), player: None, fullscreen: false, on_top: false, after: None };
         app.go(&cc.egui_ctx, if gate { View::Profiles } else { View::Home });
         Ok(Box::new(app))
     }));
@@ -745,6 +788,19 @@ impl App {
     fn collection_job(&self, ctx: &egui::Context, typ: &str, genre: &str, provider: &str) -> Job {
         job(ctx, &self.st, "/api/trending", &[("type", typ), ("genre", genre), ("provider", provider), ("sort", &self.coll_sort), ("page", &self.coll_page.to_string()), ("remember", "1")], None)
     }
+    fn browse_discover_job(&self, ctx: &egui::Context) -> Job {
+        let gid = genre_id_for(&self.browse_genre, self.browse_type);
+        let unfiltered = gid.is_empty() && self.browse_provider.is_empty();
+        let sort = if !self.browse_sort.is_empty() { self.browse_sort.as_str() } else if unfiltered { "trending" } else { "popular" };
+        job(ctx, &self.st, "/api/trending", &[("type", self.browse_type), ("genre", gid), ("provider", &self.browse_provider), ("sort", sort), ("page", &self.browse_page.to_string())], None)
+    }
+    fn browse_anime_job(&self, ctx: &egui::Context, addon: usize) -> Option<Job> {
+        let Some(Ok(cats)) = peek(&self.catalogs) else { return None };
+        let list: Vec<&Value> = arr(&cats).iter().filter(|c| c["addon"].as_u64() == Some(addon as u64)).collect();
+        let c = list.iter().find(|c| s(c, "id") == self.browse_anime_cat).or_else(|| list.iter().find(|c| c["skip"] == true)).or(list.first())?;
+        let skip = if self.browse_page <= 1 { 0 } else { self.browse_page as usize * self.browse_anime_step }.to_string();
+        Some(job(ctx, &self.st, "/api/catalog", &[("addon", &c["addon"].to_string()), ("type", s(c, "type")), ("id", s(c, "id")), ("skip", &skip)], None))
+    }
     // Anime view: the addon's catalogue to show (the chosen one, else the first that can page, else the first), and the job for the current page.
     fn anime_cat(&self, cats: &Value, addon: usize) -> Option<Value> {
         let list: Vec<&Value> = arr(cats).iter().filter(|c| c["addon"].as_u64() == Some(addon as u64)).collect();
@@ -763,12 +819,17 @@ impl App {
             self.profs = Some(job(ctx, &self.st, "/api/profiles", &[], None));
             self.age_overrides = Some(job(ctx, &self.st, "/api/age/overrides", &[], None));
         }
-        if matches!(self.view, View::Settings) { self.trend_rows.clear() }
+        if matches!(self.view, View::Settings) { self.trend_rows.clear(); self.browse_job = None; }
         self.library = Some(job(ctx, &self.st, "/api/library", &[], None));
         self.page = None; self.streams = None; self.season = None; self.quality = "";
         if matches!(v, View::Home | View::Discover | View::Live) && self.catalogs.is_none() { self.catalogs = Some(job(ctx, &self.st, "/api/catalogs", &[], None)) }
         match &v {
             View::Home => {}
+            View::Discover => {
+                if self.browse_mode == 0 && self.browse_type != "anime" && self.browse_job.is_none() {
+                    self.browse_job = Some(self.browse_discover_job(ctx));
+                }
+            }
             View::Search(q) => self.page = Some(job(ctx, &self.st, "/api/search", &[("q", q)], None)),
             View::Collection(_, typ, genre, provider) => { self.coll_sort.clear(); self.coll_page = 1; self.coll_pages = 1; self.page = Some(self.collection_job(ctx, typ, genre, provider)) }
             View::Anime(addon) => { self.coll_sort.clear(); self.coll_page = 1; self.coll_step = 0; self.page = self.anime_job(ctx, *addon) }
@@ -1270,31 +1331,13 @@ impl App {
     fn msg<T>(ui: &mut egui::Ui, r: &Option<Result<Value, String>>, f: impl FnOnce(&mut egui::Ui, &Value) -> T) {
         match r { None => { ui.spinner(); } Some(Err(e)) => { ui.colored_label(Color32::LIGHT_RED, e); } Some(Ok(v)) => { f(ui, v); } }
     }
-    // Pills under "Browse by Genre": All opens Browse; Movies/Series and each genre open a TMDB-backed collection (genre ids are TMDB's movie genres).
-    // Anime has no TMDB genre: when a Kitsu addon is installed (`anime` = its addon index) it backs the pill, so titles keep their Kitsu ids.
-    fn genre_pills(ui: &mut egui::Ui, act: &mut Act, anime: Option<usize>, hide_horror: bool) {
-        egui::ScrollArea::horizontal().id_salt("genres").show(ui, |ui| { ui.horizontal(|ui| {
-            if pill(ui, "All", true, 15.0) { act.go = Some(View::Discover) }
-            for (name, typ) in [("Movies", "movie"), ("Series", "series")] { if pill(ui, name, false, 15.0) { act.go = Some(View::Collection(format!("Trending {name}"), typ.into(), String::new(), String::new())) } }
-            if let Some(i) = anime { if pill(ui, "Anime", false, 15.0) { act.go = Some(View::Anime(i)) } }
-            for (name, id, _) in GENRES {
-                if hide_horror && name == "Horror" { continue }
-                if pill(ui, name, false, 15.0) { act.go = Some(View::Collection(format!("{name} movies"), "movie".into(), id.into(), String::new())) }
-            }
-        }); });
-    }
     // The streaming services in one glass bar at the foot of the hero; each opens that service's popular titles via TMDB watch providers.
     fn provider_tiles(ui: &mut egui::Ui, act: &mut Act) {
-        // (name, TMDB watch-provider id, colour, TMDB logo, list type); anime services are mostly series, so they open series. Ids are TMDB's, availability depends on the config region.
-        const TILES: [(&str, &str, u32, &str, &str); 13] = [("Netflix", "8", 0xe50914, "/rK1KljqmbvO9HQa1PBFLILWah72.png", "movie"), ("Prime Video", "9", 0x00a8e1, "/gMZdpavHmxFNnLpMHwVxfqeux2g.png", "movie"),
-            ("Apple TV+", "350", 0xa2aaad, "/9icYBfYFcwgCbky5VdGUIKJ4C5i.png", "movie"), ("Disney+", "337", 0x2f5bff, "/5eZ872CghnHFLB1j8grszbrx0dx.png", "movie"), ("Hulu", "15", 0x1ce783, "/44uAnmSqvA4yBOdbPWN8YgQHjWm.png", "movie"),
-            ("Max", "1899", 0x5a2bff, "/skypuy7SXuugIQeYg0IglmzoKaS.png", "movie"), ("Paramount+", "531", 0x0064ff, "/uPWQPyF4nqwtfPNmGcFcenU57HG.png", "movie"), ("Peacock", "386", 0xf2c200, "/a1UIdq5BrkcAxnxcUhFsNbXnxeu.png", "movie"),
-            ("Crunchyroll", "283", 0xf47521, "/uFL3c4Cq8M6WoLymlC5Y8bmGytV.png", "series"), ("Tubi", "73", 0xfa5a3c, "", "movie"), ("Shudder", "99", 0xe03a3a, "", "movie"), ("Mubi", "11", 0x3a3f4a, "", "movie"), ("HIDIVE", "430", 0x00aeef, "", "series")];
         egui::Frame::new().fill(pl().panel.gamma_multiply(0.72)).stroke(Stroke::new(1.0, glass(0.09))).corner_radius(20.0).inner_margin(egui::Margin { left: 12, right: 12, top: 12, bottom: 2 }).show(ui, |ui| {
             egui::ScrollArea::horizontal().id_salt("services").show(ui, |ui| { ui.horizontal(|ui| {
                 let gap = ui.spacing().item_spacing.x;
-                let w = ((ui.available_width() + gap) / TILES.len() as f32 - gap).max(98.0); // all of them on a wide window, a scrolling row on a small one
-                for (name, id, col, logo, typ) in TILES {
+                let w = ((ui.available_width() + gap) / PROVIDERS.len() as f32 - gap).max(98.0); // all of them on a wide window, a scrolling row on a small one
+                for (name, id, col, logo, typ) in PROVIDERS {
                     let (r, resp) = ui.allocate_exact_size(vec2(w, 78.0), Sense::click());
                     let hot = resp.hovered();
                     ui.painter().rect(r, 13.0, if hot { pl().text } else { glass(0.05) }, Stroke::new(1.0, if hot { pl().text } else { c(col).gamma_multiply(0.45) }), StrokeKind::Inside);
@@ -2191,52 +2234,285 @@ impl eframe::App for App {
                         Self::heading(ui, &format!("New & popular on {}", s(rail, "name")), None, 0);
                         egui::ScrollArea::horizontal().id_salt(("rail", s(rail, "name"))).show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, arr(&rail["items"]), &lib, false)); });
                     }
-                    ui.add_space(22.0);
-                    Self::heading(ui, "Browse by Genre", None, 0);
-                    ui.add_space(6.0);
-                    let anime = match &cats { Some(Ok(cv)) => arr(cv).iter().find(|c| s(c, "type") == "anime" || s(c, "addonName").to_lowercase().contains("kitsu")).and_then(|c| c["addon"].as_u64()).map(|a| a as usize), _ => None };
-                    let hide_horror = s(&self.me(), "ageTier") == "kids";
-                    Self::genre_pills(ui, &mut act, anime, hide_horror);
                     ui.add_space(24.0);
                 }
                 View::Discover => {
                     let cats = peek(&self.catalogs);
-                    Self::msg(ui, &cats, |ui, cats| {
-                        // self.disc and the row cache are indexes into the full catalogue list; live (tv) catalogues are skipped here
-                        let all = arr(cats);
-                        let ids: Vec<usize> = (0..all.len()).filter(|&k| s(&all[k], "type") != "tv").collect();
-                        let i = if ids.contains(&self.disc) { self.disc } else { let Some(&first) = ids.first() else { return }; first };
-                        let c = &all[i];
-                        ui.add_space(8.0);
-                        egui::ComboBox::from_id_salt("disc").selected_text(catalog_label(c)).width(320.0).show_ui(ui, |ui| {
-                            for &k in &ids { if ui.selectable_label(i == k, catalog_label(&all[k])).clicked() { self.disc = k } }
-                        });
-                        ui.add_space(10.0);
-                        let list = all;
-                        let j = self.row(ctx, &list[i], i);
-                        let first = j.lock().unwrap().clone();
-                        Self::msg(ui, &first, |ui, metas| {
-                            let more = self.more.entry(i).or_default();
-                            match peek(&more.pending) {
-                                Some(Ok(page)) => {
-                                    more.pending = None;
-                                    let fresh: Vec<Value> = arr(&page).iter().filter(|m| !arr(metas).iter().chain(&more.items).any(|x| x["id"] == m["id"])).cloned().collect();
-                                    if fresh.is_empty() { more.done = true } else { more.items.extend(fresh) } // a repeat page means the addon has no more (or ignores skip)
+                    let anime_addon = match &cats {
+                        Some(Ok(cv)) => arr(cv).iter().find(|c| s(c, "type") == "anime" || s(c, "addonName").to_lowercase().contains("kitsu")).and_then(|c| c["addon"].as_u64()).map(|a| a as usize),
+                        _ => None,
+                    };
+                    if self.browse_type == "anime" && anime_addon.is_none() {
+                        self.browse_type = "movie";
+                        self.browse_job = None;
+                    }
+                    let hide_horror = s(&self.me(), "ageTier") == "kids";
+                    if hide_horror && self.browse_genre == "Horror" {
+                        self.browse_genre.clear();
+                        self.browse_page = 1;
+                        self.browse_job = None;
+                    }
+                    let mut refetch = false;
+                    ui.add_space(8.0);
+
+                    // Row 1: Mode switcher (Discover | Catalogues) + Type switcher / Catalogue picker + Service & Sort
+                    ui.horizontal(|ui| {
+                        // Discover | Catalogues segmented control
+                        egui::Frame::new().fill(pl().raise).corner_radius(20.0).inner_margin(3.0).show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for (idx, label) in [(0usize, "Discover"), (1, "Catalogues")] {
+                                if pill(ui, label, self.browse_mode == idx, 14.0) && self.browse_mode != idx {
+                                    self.browse_mode = idx;
+                                    if idx == 0 && self.browse_job.is_none() { refetch = true }
                                 }
-                                Some(Err(_)) => { more.pending = None; more.done = true }
-                                None => {}
-                            }
-                            Self::grid(ui, &mut act, &arr(metas).iter().chain(&more.items).collect::<Vec<_>>(), &lib, false);
-                            // the strip below the grid: once it scrolls into view, ask the addon for the next page
-                            let (end, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-                            if more.pending.is_some() { ui.spinner(); }
-                            else if !more.done && ui.is_rect_visible(end) {
-                                let skip = (arr(metas).len() + more.items.len()).to_string();
-                                let c = &list[i];
-                                more.pending = Some(job(ctx, &self.st, "/api/catalog", &[("addon", &c["addon"].to_string()), ("type", s(c, "type")), ("id", s(c, "id")), ("skip", &skip)], None));
                             }
                         });
+
+                        if self.browse_mode == 0 {
+                            ui.add_space(6.0);
+                            // Movies | Series | (Anime) segmented control
+                            egui::Frame::new().fill(pl().raise).corner_radius(20.0).inner_margin(3.0).show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                let mut types: Vec<(&str, &'static str)> = vec![("Movies", "movie"), ("Series", "series")];
+                                if anime_addon.is_some() { types.push(("Anime", "anime")) }
+                                for (label, typ) in types {
+                                    if pill(ui, label, self.browse_type == typ, 14.0) && self.browse_type != typ {
+                                        self.browse_type = typ;
+                                        if typ != "anime" {
+                                            if !self.browse_genre.is_empty() && genre_id_for(&self.browse_genre, typ).is_empty() {
+                                                self.browse_genre.clear();
+                                            }
+                                            if typ != "movie" && self.browse_sort == "boxoffice" {
+                                                self.browse_sort.clear();
+                                            }
+                                        }
+                                        self.browse_page = 1;
+                                        self.browse_anime_step = 0;
+                                        refetch = true;
+                                    }
+                                }
+                            });
+
+                            if self.browse_type == "anime" {
+                                if let (Some(addon), Some(Ok(cv))) = (anime_addon, &cats) {
+                                    let list: Vec<&Value> = arr(cv).iter().filter(|c| c["addon"].as_u64() == Some(addon as u64)).collect();
+                                    let cur = list.iter().find(|c| s(c, "id") == self.browse_anime_cat).or_else(|| list.iter().find(|c| c["skip"] == true)).or(list.first()).copied();
+                                    if let Some(cur) = cur {
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            egui::ComboBox::from_id_salt("browse_anime_cat").selected_text(s(cur, "name")).width(190.0).show_ui(ui, |ui| {
+                                                for c in &list {
+                                                    if ui.selectable_label(s(cur, "id") == s(c, "id"), s(c, "name")).clicked() && s(cur, "id") != s(c, "id") {
+                                                        self.browse_anime_cat = s(c, "id").to_string();
+                                                        self.browse_page = 1;
+                                                        self.browse_anime_step = 0;
+                                                        refetch = true;
+                                                    }
+                                                }
+                                            });
+                                            ui.label(RichText::new("List").color(pl().weak));
+                                        });
+                                    }
+                                }
+                            } else {
+                                let gid = genre_id_for(&self.browse_genre, self.browse_type);
+                                let unfiltered = gid.is_empty() && self.browse_provider.is_empty();
+                                let opts: Vec<(&str, &str)> = [
+                                    ("trending", "Trending"),
+                                    ("popular", "Popular"),
+                                    ("rating", "Top rated"),
+                                    ("newest", "Newest"),
+                                    ("oldest", "Oldest"),
+                                    ("boxoffice", "Box office"),
+                                ].into_iter().filter(|(v, _)| (*v != "trending" || unfiltered) && (*v != "boxoffice" || self.browse_type == "movie")).collect();
+                                let cur_sort = if !self.browse_sort.is_empty() && opts.iter().any(|(v, _)| *v == self.browse_sort) {
+                                    self.browse_sort.clone()
+                                } else if unfiltered { "trending".to_string() } else { "popular".to_string() };
+                                let sort_label = opts.iter().find(|(v, _)| *v == cur_sort.as_str()).map_or("Popular", |o| o.1);
+                                let svc_label = PROVIDERS.iter().find(|p| p.1 == self.browse_provider).map_or("All Services", |p| p.0);
+
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    egui::ComboBox::from_id_salt("browse_sort").selected_text(format!("Sort: {sort_label}")).width(155.0).show_ui(ui, |ui| {
+                                        for (v, l) in &opts {
+                                            if ui.selectable_label(cur_sort.as_str() == *v, *l).clicked() && cur_sort.as_str() != *v {
+                                                self.browse_sort = (*v).to_string();
+                                                self.browse_page = 1;
+                                                refetch = true;
+                                            }
+                                        }
+                                    });
+                                    egui::ComboBox::from_id_salt("browse_service").selected_text(svc_label).width(145.0).show_ui(ui, |ui| {
+                                        if ui.selectable_label(self.browse_provider.is_empty(), "All Services").clicked() && !self.browse_provider.is_empty() {
+                                            self.browse_provider.clear();
+                                            self.browse_page = 1;
+                                            refetch = true;
+                                        }
+                                        for (name, id, _, _, _) in PROVIDERS {
+                                            if ui.selectable_label(self.browse_provider == id, name).clicked() && self.browse_provider != id {
+                                                self.browse_provider = id.to_string();
+                                                if self.browse_sort == "trending" { self.browse_sort.clear() }
+                                                self.browse_page = 1;
+                                                refetch = true;
+                                            }
+                                        }
+                                    });
+                                });
+                            }
+                        } else if let Some(Ok(cv)) = &cats {
+                            let all = arr(cv);
+                            let ids: Vec<usize> = (0..all.len()).filter(|&k| s(&all[k], "type") != "tv").collect();
+                            if !ids.is_empty() {
+                                let i = if ids.contains(&self.disc) { self.disc } else { ids[0] };
+                                ui.add_space(6.0);
+                                egui::ComboBox::from_id_salt("disc").selected_text(catalog_label(&all[i])).width(300.0).show_ui(ui, |ui| {
+                                    for &k in &ids { if ui.selectable_label(i == k, catalog_label(&all[k])).clicked() { self.disc = k } }
+                                });
+                            }
+                        }
                     });
+
+                    if self.browse_mode == 0 {
+                        if self.browse_type == "anime" {
+                            ui.add_space(10.0);
+                            if let Some(addon) = anime_addon {
+                                if refetch || self.browse_job.is_none() { self.browse_job = self.browse_anime_job(ctx, addon); }
+                                Self::msg(ui, &cats, |ui, cv| {
+                                    let list: Vec<&Value> = arr(cv).iter().filter(|c| c["addon"].as_u64() == Some(addon as u64)).collect();
+                                    let cur = list.iter().find(|c| s(c, "id") == self.browse_anime_cat).or_else(|| list.iter().find(|c| c["skip"] == true)).or(list.first()).copied();
+                                    Self::msg(ui, &peek(&self.browse_job), |ui, metas| {
+                                        let items = arr(metas);
+                                        if self.browse_page == 1 { self.browse_anime_step = items.len() }
+                                        Self::grid(ui, &mut act, &items.iter().collect::<Vec<_>>(), &lib, false);
+                                        if cur.is_some_and(|c| c["skip"] == true) {
+                                            ui.add_space(12.0);
+                                            ui.horizontal(|ui| {
+                                                let page = self.browse_page;
+                                                let mut to = None;
+                                                if ui.add_enabled(page > 1, egui::Button::new("« First").corner_radius(14.0)).clicked() { to = Some(1) }
+                                                if ui.add_enabled(page > 1, egui::Button::new("‹ Previous").corner_radius(14.0)).clicked() { to = Some(page - 1) }
+                                                ui.label(bold(format!("Page {page}")));
+                                                if ui.add_enabled(!items.is_empty() && items.len() >= self.browse_anime_step, egui::Button::new("Next ›").corner_radius(14.0)).clicked() { to = Some(page + 1) }
+                                                if let Some(p) = to { self.browse_page = p; self.browse_job = self.browse_anime_job(ctx, addon); self.to_top = true; }
+                                            });
+                                            ui.add_space(24.0);
+                                        }
+                                    });
+                                });
+                            }
+                        } else {
+                            // Row 2: Horizontal genre pill strip
+                            ui.add_space(10.0);
+                            egui::ScrollArea::horizontal().id_salt("browse_genres").show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    if pill(ui, "All", self.browse_genre.is_empty(), 14.0) && !self.browse_genre.is_empty() {
+                                        self.browse_genre.clear();
+                                        self.browse_page = 1;
+                                        refetch = true;
+                                    }
+                                    for (name, mid, tid) in GENRES {
+                                        if hide_horror && name == "Horror" { continue }
+                                        let gid = if self.browse_type == "series" { tid } else { mid };
+                                        if gid.is_empty() { continue }
+                                        let on = self.browse_genre == name;
+                                        if pill(ui, name, on, 14.0) {
+                                            if on { self.browse_genre.clear() } else { self.browse_genre = name.to_string() }
+                                            if !self.browse_genre.is_empty() && self.browse_sort == "trending" { self.browse_sort.clear() }
+                                            self.browse_page = 1;
+                                            refetch = true;
+                                        }
+                                    }
+                                });
+                            });
+
+                            // Context heading + Reset filters button when filtered
+                            ui.add_space(8.0);
+                            let type_label = if self.browse_type == "series" { "Series" } else { "Movies" };
+                            let svc_name = PROVIDERS.iter().find(|p| p.1 == self.browse_provider).map(|p| p.0);
+                            let heading = match (self.browse_genre.as_str(), svc_name) {
+                                ("", None) => format!("Trending {type_label}"),
+                                (g, None) => format!("{g} {type_label}"),
+                                ("", Some(sv)) => format!("{type_label} on {sv}"),
+                                (g, Some(sv)) => format!("{g} {type_label} on {sv}"),
+                            };
+                            let has_filters = !self.browse_genre.is_empty() || !self.browse_provider.is_empty();
+                            ui.horizontal(|ui| {
+                                ui.label(bold(&heading).size(20.0));
+                                if has_filters {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if pill(ui, "Reset filters", false, 12.5) {
+                                            self.browse_genre.clear();
+                                            self.browse_provider.clear();
+                                            self.browse_sort.clear();
+                                            self.browse_page = 1;
+                                            refetch = true;
+                                        }
+                                    });
+                                }
+                            });
+                            ui.add_space(6.0);
+
+                            if refetch || self.browse_job.is_none() { self.browse_job = Some(self.browse_discover_job(ctx)); }
+                            match peek(&self.browse_job) {
+                                None => { ui.spinner(); }
+                                Some(Err(e)) => {
+                                    ui.colored_label(Color32::LIGHT_RED, &e);
+                                    ui.add_space(8.0);
+                                    if pill(ui, "Switch to Catalogues", false, 13.5) { self.browse_mode = 1; }
+                                }
+                                Some(Ok(res)) => {
+                                    self.browse_pages = res["pages"].as_u64().unwrap_or(1).max(1) as u32;
+                                    let items = arr(&res["items"]);
+                                    if items.is_empty() {
+                                        ui.add_space(16.0);
+                                        ui.label(RichText::new("No titles match these filters.").color(pl().weak));
+                                    } else {
+                                        Self::grid(ui, &mut act, &items.iter().collect::<Vec<_>>(), &lib, false);
+                                        ui.add_space(12.0);
+                                        ui.horizontal(|ui| {
+                                            let (page, last) = (self.browse_page, self.browse_pages);
+                                            let mut to = None;
+                                            if ui.add_enabled(page > 1, egui::Button::new("« First").corner_radius(14.0)).clicked() { to = Some(1) }
+                                            if ui.add_enabled(page > 1, egui::Button::new("‹ Previous").corner_radius(14.0)).clicked() { to = Some(page - 1) }
+                                            ui.label(bold(format!("Page {page} of {last}")));
+                                            if ui.add_enabled(page < last, egui::Button::new("Next ›").corner_radius(14.0)).clicked() { to = Some(page + 1) }
+                                            if ui.add_enabled(page < last, egui::Button::new("Last »").corner_radius(14.0)).clicked() { to = Some(last) }
+                                            if let Some(p) = to { self.browse_page = p; self.browse_job = Some(self.browse_discover_job(ctx)); self.to_top = true; }
+                                        });
+                                    }
+                                    ui.add_space(24.0);
+                                }
+                            }
+                        }
+                    } else {
+                        // Catalogues mode: installed addon catalogues with infinite scroll
+                        ui.add_space(10.0);
+                        Self::msg(ui, &cats, |ui, cats| {
+                            let all = arr(cats);
+                            let ids: Vec<usize> = (0..all.len()).filter(|&k| s(&all[k], "type") != "tv").collect();
+                            let i = if ids.contains(&self.disc) { self.disc } else { let Some(&first) = ids.first() else { return }; first };
+                            let j = self.row(ctx, &all[i], i);
+                            let first = j.lock().unwrap().clone();
+                            Self::msg(ui, &first, |ui, metas| {
+                                let more = self.more.entry(i).or_default();
+                                match peek(&more.pending) {
+                                    Some(Ok(page)) => {
+                                        more.pending = None;
+                                        let fresh: Vec<Value> = arr(&page).iter().filter(|m| !arr(metas).iter().chain(&more.items).any(|x| x["id"] == m["id"])).cloned().collect();
+                                        if fresh.is_empty() { more.done = true } else { more.items.extend(fresh) }
+                                    }
+                                    Some(Err(_)) => { more.pending = None; more.done = true }
+                                    None => {}
+                                }
+                                Self::grid(ui, &mut act, &arr(metas).iter().chain(&more.items).collect::<Vec<_>>(), &lib, false);
+                                let (end, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+                                if more.pending.is_some() { ui.spinner(); }
+                                else if !more.done && ui.is_rect_visible(end) {
+                                    let skip = (arr(metas).len() + more.items.len()).to_string();
+                                    let c = &all[i];
+                                    more.pending = Some(job(ctx, &self.st, "/api/catalog", &[("addon", &c["addon"].to_string()), ("type", s(c, "type")), ("id", s(c, "id")), ("skip", &skip)], None));
+                                }
+                            });
+                        });
+                    }
                 }
                 View::Live => {
                     ui.add_space(8.0);
@@ -2811,7 +3087,7 @@ impl eframe::App for App {
         if let Some(change) = act.list { self.mylist = Some(job(ctx, &self.st, "/api/mylist", &[], Some(change))) }
         if let Some((m, vid)) = act.mark { self.lib_poll = None; self.lib_at = Instant::now(); self.library = Some(job(ctx, &self.st, "/api/library", &[], Some(json!({ "add": m, "watched": vid })))) }
         if let Some(id) = act.remove { self.library = Some(job(ctx, &self.st, "/api/library", &[], Some(json!({ "remove": id })))) }
-        if let Some(i) = act.discover { self.disc = i; act.go = Some(View::Discover) }
+        if let Some(i) = act.discover { self.browse_mode = 1; self.disc = i; act.go = Some(View::Discover) }
         self.pin_modal(ctx);
         if let Some(url) = share { ctx.copy_text(url.clone()); self.shared = Some(url) }
         if let Some(url) = open_cfg { self.cfg_err = None; self.cfg_open = Some((clipboard_text().trim().to_string(), job(ctx, &self.st, "/api/open-configure", &[], Some(json!({ "url": url }))))); }
