@@ -684,7 +684,7 @@ fn apply(ctx: &egui::Context) {
 }
 
 pub fn run(st: Shared) {
-    let opts = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 660.0]).with_position([40.0, 20.0]).with_title("MewtFlick"), renderer: eframe::Renderer::Glow, ..Default::default() };
+    let opts = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 660.0]).with_position([40.0, 20.0]).with_maximized(true).with_title("MewtFlick"), renderer: eframe::Renderer::Glow, ..Default::default() };
     let _ = eframe::run_native("MewtFlick", opts, Box::new(move |cc| {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let saved = std::fs::read_to_string("theme.txt").map(|t| theme_index(&t)).unwrap_or(0);
