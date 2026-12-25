@@ -549,6 +549,7 @@ mod artwork_tests {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Clone, PartialEq)]
 enum View { Profiles, Home, Discover, Live, Search(String), Collection(String, String, String, String), Anime(usize), Library, Addons, Settings, Detail(String, String, Option<u64>) } // Collection(title, type, TMDB genre id, TMDB provider id)
 
@@ -569,6 +570,7 @@ struct App {
     prof_confirm: Option<String>, // id whose removal waits for a second click
     pin: Option<PinPad>,
     query: String,
+    focus_search: bool,
     library: Option<Job>,
     age_overrides: Option<Job>,            // Settings > Profiles > Title overrides (/api/age/overrides)
     ov_prof: String,
@@ -697,7 +699,7 @@ pub fn run(st: Shared) {
         let saved_kind: &'static str = match saved["addonsKind"].as_str() { Some("movie") => "movie", Some("series") => "series", Some("other") => "other", _ => "" };
         let profiles = core::api(&st, "/api/profiles", &HashMap::new(), None).ok().flatten().unwrap_or(Value::Null);
         let gate = profiles["ask"] == true; // more than one profile, or a locked main one: ask who is watching first
-        let mut app = App { st, view: View::Home, inspect: None, profs: None, prof_list: profiles, back: None, me_open: None, prof_gate: gate, prof_new: String::new(), prof_edit: None, prof_confirm: None, pin: None, query: String::new(), library: None, age_overrides: None, ov_prof: String::new(), ov_key: String::new(), ov_is_series: false, mylist: None, mylist_last: Value::Null, lib_poll: None, lib_at: std::time::Instant::now(), catalogs: None, rows: HashMap::new(), more: HashMap::new(), disc: 0, browse_mode: 0, browse_type: "movie", browse_genre: String::new(), browse_provider: String::new(), browse_sort: String::new(), browse_page: 1, browse_pages: 1, browse_anime_cat: String::new(), browse_anime_step: 0, browse_job: None, page: None, season: None, quality: "", featured: 0, feature_mix: None, feature_random: RandomState::new(), hero: None, hero_art: None, similar: None, to_top: false, streams: None, addon_url: String::new(), catalogues: [None, None], addon_tab: saved_tab, addon_kind: saved_kind, addon_limit: 30, addon_key: (usize::MAX, "", String::new()), addon_q: String::new(), cfg_open: None, cfg_err: None, shared: None, config_new: None, updates: None, updates_at: std::time::Instant::now(), catalogues_stale: false, configuring: None, tmdb_key: String::new(), rd_key: String::new(), settings_tab: 0, coll_sort: String::new(), coll_page: 1, coll_pages: 1, coll_step: 0, trend_rows: HashMap::new(), srv_rows: HashMap::new(), recent: None, recent_open: None, next_settings: None, rd_settings: None, tmdb_settings: None, trakt_id: String::new(), trakt_secret: String::new(), trakt_settings: None, sub_settings: None, trakt_code: None, trakt_polled: std::time::Instant::now(), status: Arc::default(), pending: Arc::default(), player: None, fullscreen: false, on_top: false, after: None };
+        let mut app = App { st, view: View::Home, inspect: None, profs: None, prof_list: profiles, back: None, me_open: None, prof_gate: gate, prof_new: String::new(), prof_edit: None, prof_confirm: None, pin: None, query: String::new(), focus_search: false, library: None, age_overrides: None, ov_prof: String::new(), ov_key: String::new(), ov_is_series: false, mylist: None, mylist_last: Value::Null, lib_poll: None, lib_at: std::time::Instant::now(), catalogs: None, rows: HashMap::new(), more: HashMap::new(), disc: 0, browse_mode: 0, browse_type: "movie", browse_genre: String::new(), browse_provider: String::new(), browse_sort: String::new(), browse_page: 1, browse_pages: 1, browse_anime_cat: String::new(), browse_anime_step: 0, browse_job: None, page: None, season: None, quality: "", featured: 0, feature_mix: None, feature_random: RandomState::new(), hero: None, hero_art: None, similar: None, to_top: false, streams: None, addon_url: String::new(), catalogues: [None, None], addon_tab: saved_tab, addon_kind: saved_kind, addon_limit: 30, addon_key: (usize::MAX, "", String::new()), addon_q: String::new(), cfg_open: None, cfg_err: None, shared: None, config_new: None, updates: None, updates_at: std::time::Instant::now(), catalogues_stale: false, configuring: None, tmdb_key: String::new(), rd_key: String::new(), settings_tab: 0, coll_sort: String::new(), coll_page: 1, coll_pages: 1, coll_step: 0, trend_rows: HashMap::new(), srv_rows: HashMap::new(), recent: None, recent_open: None, next_settings: None, rd_settings: None, tmdb_settings: None, trakt_id: String::new(), trakt_secret: String::new(), trakt_settings: None, sub_settings: None, trakt_code: None, trakt_polled: std::time::Instant::now(), status: Arc::default(), pending: Arc::default(), player: None, fullscreen: false, on_top: false, after: None };
         app.go(&cc.egui_ctx, if gate { View::Profiles } else { View::Home });
         Ok(Box::new(app))
     }));
@@ -1382,6 +1384,7 @@ impl App {
         ui.painter().text(egui::pos2(search_box.left() + 18.0, search_box.center().y), egui::Align2::CENTER_CENTER, "\u{E721}", FontId::new(13.5, FontFamily::Name("icons".into())), glass(0.72));
         let find = egui::Rect::from_min_size(egui::pos2(search_box.left() + 34.0, search_box.center().y - 12.0), vec2(search_box.width() - 46.0, 24.0));
         let r = ui.put(find, egui::TextEdit::singleline(&mut self.query).frame(egui::Frame::NONE).hint_text("Search movies and series…").desired_width(find.width()).align(egui::Align2::LEFT_CENTER).min_size(find.size()).font(FontId::proportional(14.0)));
+        if self.focus_search { r.request_focus(); self.focus_search = false; }
         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             let q = self.query.trim().to_string();
             if q.starts_with("http") || q.starts_with("stremio://") { *install = Some(q) } else if !q.is_empty() { act.go = Some(View::Search(q)) }
@@ -1509,6 +1512,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 egui::Frame::new().fill(pl().panel).stroke(Stroke::new(1.0, pl().line)).corner_radius(999.0).inner_margin(egui::Margin::symmetric(14, 6)).show(ui, |ui| {
                     let r = ui.add(egui::TextEdit::singleline(&mut self.query).frame(egui::Frame::NONE).hint_text("Search movies, series…").desired_width(220.0).font(FontId::proportional(13.5)));
+                    if self.focus_search { r.request_focus(); self.focus_search = false; }
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         let q = self.query.trim().to_string();
                         if q.starts_with("http") || q.starts_with("stremio://") { *install = Some(q) } else if !q.is_empty() { act.go = Some(View::Search(q)) }
@@ -1592,6 +1596,7 @@ impl App {
                 ui.add_space(8.0);
                 egui::Frame::new().fill(pl().panel).stroke(Stroke::new(1.0, pl().line)).corner_radius(10.0).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
                     let r = ui.add(egui::TextEdit::singleline(&mut self.query).frame(egui::Frame::NONE).hint_text("Search…").desired_width(170.0).font(FontId::proportional(13.5)));
+                    if self.focus_search { r.request_focus(); self.focus_search = false; }
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         let q = self.query.trim().to_string();
                         if q.starts_with("http") || q.starts_with("stremio://") { *install = Some(q) } else if !q.is_empty() { act.go = Some(View::Search(q)) }
@@ -1697,6 +1702,7 @@ impl App {
             if i.key_pressed(egui::Key::F) { fs = true }
             if i.key_pressed(egui::Key::T) { want_fix = true }
             for (key, d) in [(egui::Key::OpenBracket, -0.1), (egui::Key::CloseBracket, 0.1)] { if i.key_pressed(key) { let v = mpv.num("audio-delay").unwrap_or(0.0) + d; mpv.set("audio-delay", &format!("{v:.2}")); p.toast = Some((format!("Audio delay {v:+.1} s"), Instant::now())) } }
+            for (key, d) in [(egui::Key::Z, -0.5), (egui::Key::X, 0.5)] { if i.key_pressed(key) { let v = mpv.num("sub-delay").unwrap_or(0.0) + d; mpv.set("sub-delay", &format!("{v:.2}")); p.toast = Some((format!("Subtitle delay {v:+.1} s"), Instant::now())) } }
             if i.key_pressed(egui::Key::A) { // original, 16:9, 4:3, fill (crop to the window)
                 p.aspect = (p.aspect + 1) % 4;
                 let (asp, pan, name) = [("-1", "0", "Original"), ("16:9", "0", "16:9"), ("4:3", "0", "4:3"), ("-1", "1", "Fill")][p.aspect as usize];
@@ -1867,6 +1873,10 @@ impl App {
                                     if ui.add(egui::Button::new("−").min_size(vec2(34.0, 30.0)).corner_radius(15.0)).clicked() { mpv.set(prop, &format!("{:.2}", v - step)) }
                                     ui.label(RichText::new(format!("{:.*}{unit}", (step < 1.0 && scale == 1.0) as usize, v * scale)).size(15.0).color(Color32::WHITE));
                                     if ui.add(egui::Button::new("+").min_size(vec2(34.0, 30.0)).corner_radius(15.0)).clicked() { mpv.set(prop, &format!("{:.2}", v + step)) }
+                                    if prop == "sub-delay" {
+                                        if v.abs() > 0.01 && ui.add(egui::Button::new("0").min_size(vec2(30.0, 30.0)).corner_radius(15.0)).on_hover_text("Reset delay").clicked() { mpv.set(prop, "0") }
+                                        ui.label(RichText::new("Z / X").size(12.0).color(Color32::from_gray(130)));
+                                    }
                                 });
                             }
                         })); }
@@ -1887,7 +1897,7 @@ impl App {
                             }
                         }); }
                         Pop::Keys => { ui.label(bold("Keyboard Shortcuts").size(17.0).color(Color32::WHITE)); ui.columns(2, |cols| {
-                            for (n, (k, what)) in [("Space", "Play / pause"), ("← →", "Seek 10 s"), ("↑ ↓", "Volume"), ("M", "Mute"), ("F", "Fullscreen"), ("[  ]", "Audio delay −/+ 0.1 s"), ("A", "Aspect: original, 16:9, 4:3, fill"), ("P", "Always on top"), ("S", "Screenshot to Pictures"), ("T", "Try transcoded"), ("H", "This list"), ("Esc", "Back")].into_iter().enumerate() {
+                            for (n, (k, what)) in [("Space", "Play / pause"), ("← →", "Seek 10 s"), ("↑ ↓", "Volume"), ("M", "Mute"), ("F", "Fullscreen"), ("[  ]", "Audio delay −/+ 0.1 s"), ("Z  X", "Subtitle delay −/+ 0.5 s"), ("A", "Aspect: original, 16:9, 4:3, fill"), ("P", "Always on top"), ("S", "Screenshot to Pictures"), ("T", "Try transcoded"), ("H", "This list"), ("Esc", "Back")].into_iter().enumerate() {
                                 cols[n % 2].horizontal(|ui| { ui.label(bold(k).size(14.0).color(pl().accent)); ui.label(RichText::new(what).size(14.0).color(Color32::WHITE)); });
                             }
                         }); }
@@ -2096,6 +2106,18 @@ impl eframe::App for App {
         }
         if self.player.is_some() { self.player_ui(root, ctx); return }
         let mut act = Act::default();
+        if self.pin.is_none() && !self.prof_gate {
+            ctx.input(|i| {
+                if !ctx.egui_wants_keyboard_input() && (i.key_pressed(egui::Key::Slash) || (i.modifiers.command && i.key_pressed(egui::Key::K))) {
+                    self.focus_search = true;
+                } else if !ctx.egui_wants_keyboard_input() && i.key_pressed(egui::Key::Escape) {
+                    if self.me_open.is_some() { self.me_open = None }
+                    else if self.recent_open.is_some() { self.recent_open = None }
+                    else if self.inspect.is_some() { self.inspect = None }
+                    else if !matches!(self.view, View::Home | View::Profiles) { act.go = Some(View::Home) }
+                }
+            });
+        }
         let mut install: Option<String> = None;
         let mut open_cfg: Option<String> = None;
         let mut share: Option<String> = None;

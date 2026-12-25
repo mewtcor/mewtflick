@@ -2,7 +2,9 @@
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
+#[cfg(test)]
+use std::io::Read;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -27,6 +29,7 @@ pub struct State {
 }
 pub type Shared = Arc<Mutex<State>>;
 impl State {
+    #[allow(dead_code)]
     pub fn addons_len(&self) -> usize { self.addons.len() }
     /// The library file of a profile: the main profile keeps library.json, as before profiles; another keeps library-<id>.json.
     fn lib_file_of(id: &str) -> String { if id == MAIN_PROFILE { LIBRARY.to_string() } else { format!("library-{id}.json") } }
@@ -82,6 +85,7 @@ fn list_card(m: &Value) -> Result<Value, String> {
     let keep = ["type", "id", "name", "poster", "background", "description", "releaseInfo", "imdbRating", "genres", "sourceAddon"];
     Ok(Value::Object(keep.iter().filter(|k| !m[**k].is_null()).map(|k| (k.to_string(), m[*k].clone())).collect()))
 }
+#[allow(dead_code)]
 fn list_shared(m: &Value) -> bool { m["id"].as_str().and_then(|i| i.strip_prefix("tt")).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) }
 
 /// The list this PC starts with: library titles that were never played, which only the old "+ Add to library" button put there. A played
@@ -171,6 +175,7 @@ pub fn rd_transcodes(url: &str) -> Result<Vec<String>, String> {
 /// The transcode links plus the file's audio codecs and languages from Real-Debrid's media info (e.g. ["eac3", "ac3"] and ["eng", "ita"];
 /// empty when unknown; the order is not the file's). The web player uses the codecs to play the original file first when the browser
 /// can decode its sound, and the languages to tell when a file has English sound next to another language.
+#[allow(dead_code)]
 pub fn rd_transcodes_audio(url: &str) -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
     let (key, id) = rd_file(url)?;
     let links = rd_pick(&rd_get(&key, &format!("transcode/{id}"))?);
@@ -178,10 +183,12 @@ pub fn rd_transcodes_audio(url: &str) -> Result<(Vec<String>, Vec<String>, Vec<S
     let info = rd_get(&key, &format!("mediaInfos/{id}")).unwrap_or_default();
     Ok((links, rd_audio(&info), rd_audio_langs(&info)))
 }
+#[allow(dead_code)]
 fn rd_audio(info: &Value) -> Vec<String> {
     info["details"]["audio"].as_object().into_iter().flat_map(|a| a.values()).filter_map(|t| t["codec"].as_str().map(str::to_lowercase)).collect()
 }
 // the tracks are keyed by language and number ("eng1", "rus2"); "und" when the file does not say
+#[allow(dead_code)]
 fn rd_audio_langs(info: &Value) -> Vec<String> {
     info["details"]["audio"].as_object().into_iter().flat_map(|a| a.keys()).map(|k| k.trim_end_matches(|c: char| c.is_ascii_digit()).to_lowercase()).collect()
 }
@@ -641,6 +648,7 @@ fn enc(s: &str) -> String { // percent-encode, but keep ':' (Stremio ids look li
         _ => format!("%{b:02X}"),
     }).collect()
 }
+#[allow(dead_code)]
 fn dec(s: &str) -> String {
     let b = s.as_bytes();
     let (mut out, mut i) = (Vec::new(), 0);
@@ -653,6 +661,7 @@ fn dec(s: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
+#[allow(dead_code)]
 fn query(url: &str) -> HashMap<String, String> {
     url.split_once('?').map_or("", |x| x.1).split('&').filter(|p| !p.is_empty())
         .map(|p| { let (k, v) = p.split_once('=').unwrap_or((p, "")); (dec(k), dec(v)) }).collect()
