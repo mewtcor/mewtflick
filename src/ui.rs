@@ -40,6 +40,27 @@ const PROVIDERS: [(&str, &str, u32, &str, &str); 13] = [
     ("Mubi", "11", 0x3a3f4a, "", "movie"),
     ("HIDIVE", "430", 0x00aeef, "", "series"),
 ];
+fn provider_logo(id: &str) -> Option<egui::ImageSource<'static>> {
+    Some(match id {
+        "8" => egui::include_image!("../assets/providers/netflix.png"),
+        "9" => egui::include_image!("../assets/providers/prime.png"),
+        "350" => egui::include_image!("../assets/providers/apple.png"),
+        "337" => egui::include_image!("../assets/providers/disney.png"),
+        "15" => egui::include_image!("../assets/providers/hulu.png"),
+        "1899" => egui::include_image!("../assets/providers/max.png"),
+        "531" => egui::include_image!("../assets/providers/paramount.png"),
+        "386" => egui::include_image!("../assets/providers/peacock.png"),
+        "283" => egui::include_image!("../assets/providers/crunchyroll.png"),
+        "73" => egui::include_image!("../assets/providers/tubi.png"),
+        "99" => egui::include_image!("../assets/providers/shudder.png"),
+        "11" => egui::include_image!("../assets/providers/mubi.png"),
+        "430" => egui::include_image!("../assets/providers/hidive.jpg"),
+        _ => return None,
+    })
+}
+fn available_providers(cats: &[Value]) -> Vec<(&'static str, &'static str, u32, &'static str, &'static str)> {
+    PROVIDERS.into_iter().filter(|(_, id, _, _, _)| cats.iter().any(|c| core::catalog_matches_provider(c, id))).collect()
+}
 fn genre_id_for(name: &str, typ: &str) -> &'static str {
     GENRES.iter().find(|g| g.0 == name).map_or("", |g| if typ == "series" { g.2 } else { g.1 })
 }
@@ -340,11 +361,11 @@ fn chip(ui: &mut egui::Ui, text: &str, good: bool) {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
 }
 fn group(ui: &mut egui::Ui, label: &str, body: impl FnOnce(&mut egui::Ui)) {
-    ui.add_space(8.0);
-    ui.label(RichText::new(label.to_uppercase()).size(11.5).strong().color(pl().weak));
-    ui.add_space(2.0);
-    let (fill, line) = if pl().light { (Color32::from_white_alpha(170), pl().line) } else { (Color32::from_white_alpha(17), Color32::from_white_alpha(28)) };
-    egui::Frame::new().fill(fill).stroke(Stroke::new(1.0, line)).corner_radius(16.0).show(ui, |ui| {
+    ui.add_space(10.0);
+    ui.label(RichText::new(label.to_uppercase()).size(11.0).strong().color(glass(0.48)));
+    ui.add_space(4.0);
+    let (fill, stroke) = if pl().light { (Color32::from_white_alpha(175), Stroke::new(1.0, pl().line)) } else { (Color32::from_white_alpha(9), Stroke::NONE) };
+    egui::Frame::new().fill(fill).stroke(stroke).corner_radius(16.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
         body(ui);
@@ -354,13 +375,37 @@ fn group(ui: &mut egui::Ui, label: &str, body: impl FnOnce(&mut egui::Ui)) {
 fn row<R>(ui: &mut egui::Ui, first: bool, body: impl FnOnce(&mut egui::Ui) -> R) {
     if !first {
         let y = ui.cursor().top();
-        ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, if pl().light { pl().line } else { Color32::from_white_alpha(24) }));
+        ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, if pl().light { pl().line } else { Color32::from_white_alpha(14) }));
     }
-    egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 14)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 6.0;
         body(ui);
     });
+}
+// Sleek pill toggle switch matching Addons and Cinema styling.
+fn pill_toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let pressed = resp.is_pointer_button_down_on();
+    let (track, stroke, thumb) = if pressed {
+        (pl().text, Stroke::NONE, pl().bg)
+    } else if *on {
+        if pl().light {
+            (if resp.hovered() { pl().accent.gamma_multiply(0.90) } else { pl().accent }, Stroke::NONE, pl().on_accent)
+        } else {
+            (if resp.hovered() { glass(0.32) } else { glass(0.24) }, Stroke::new(1.0, glass(0.34)), pl().text)
+        }
+    } else if resp.hovered() {
+        (glass(0.16), Stroke::new(1.0, glass(0.22)), glass(0.88))
+    } else {
+        (glass(0.10), Stroke::NONE, glass(0.62))
+    };
+    ui.painter().rect(r, 12.0, track, stroke, StrokeKind::Inside);
+    let cx = if *on { r.right() - 12.0 } else { r.left() + 12.0 };
+    ui.painter().circle_filled(egui::pos2(cx, r.center().y), 8.0, thumb);
+    if resp.clicked() { *on = !*on; return true }
+    false
 }
 // Right-aligned controls on one line (kept inside a horizontal so the vertical centring stays on the row).
 fn rtl<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) { ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), body)); }
@@ -388,48 +433,100 @@ fn key_group(ui: &mut egui::Ui, label: &str, title: &str, hint: &str, status: Op
 }
 const SETTINGS_TABS: [(&str, &str); 5] = [("\u{E77B}", "Accounts"), ("\u{E716}", "Profiles"), ("\u{E768}", "Playback"), ("\u{E790}", "Appearance"), ("\u{E946}", "About")]; // Segoe MDL2 glyphs: person, people, play, palette, info
 fn settings_sidebar(ui: &mut egui::Ui, tab: &mut usize) {
-    ui.add_space(6.0);
-    ui.label(bold("Settings").size(22.0));
-    ui.add_space(10.0);
-    ui.spacing_mut().item_spacing.y = 8.0;
+    ui.add_space(4.0);
+    ui.horizontal(|ui| { ui.add_space(10.0); ui.label(bold("Settings").size(24.0)); });
+    ui.add_space(14.0);
+    ui.spacing_mut().item_spacing.y = 4.0;
     for (i, (glyph, name)) in SETTINGS_TABS.iter().enumerate() {
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
-        let (fill, line) = if *tab == i { (glass(0.17), glass(0.25)) } else if resp.hovered() { (glass(0.10), glass(0.16)) } else { (glass(0.05), glass(0.09)) };
-        ui.painter().rect(r, 14.0, fill, Stroke::new(1.0, line), StrokeKind::Inside);
-        let ic = egui::Rect::from_min_size(r.left_center() + vec2(12.0, -13.0), vec2(26.0, 26.0));
-        ui.painter().rect_filled(ic, 8.0, glass(0.12));
-        ui.painter().text(ic.center(), egui::Align2::CENTER_CENTER, *glyph, FontId::new(13.0, FontFamily::Name("icons".into())), pl().text);
-        ui.painter().text(r.left_center() + vec2(50.0, 0.0), egui::Align2::LEFT_CENTER, *name, FontId::new(14.5, FontFamily::Name("bold".into())), pl().text);
-        if resp.clicked() { *tab = i }
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+        let active = *tab == i;
+        let hot = resp.hovered();
+        let (fill, stroke) = if active {
+            (glass(0.09), Stroke::new(1.0, glass(0.14)))
+        } else if hot {
+            (glass(0.06), Stroke::new(1.0, glass(0.10)))
+        } else {
+            (Color32::TRANSPARENT, Stroke::NONE)
+        };
+        if fill != Color32::TRANSPARENT {
+            ui.painter().rect(r, 12.0, fill, stroke, StrokeKind::Inside);
+        }
+        let ink = if active || hot { pl().text } else { glass(0.62) };
+        ui.painter().text(r.left_center() + vec2(22.0, 0.0), egui::Align2::CENTER_CENTER, *glyph, FontId::new(14.0, FontFamily::Name("icons".into())), ink);
+        ui.painter().text(r.left_center() + vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, *name, FontId::new(14.5, FontFamily::Name("bold".into())), ink);
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { *tab = i }
     }
 }
-// The TV's capsule: glass when idle, brighter when it is the current one, filled with the text colour under the pointer
+// 4-state seamless glass capsule: idle (borderless), hover (soft glass + hairline), selected (frosted light-white), pressed (solid white).
 fn capsule(ui: &egui::Ui, r: egui::Rect, resp: &egui::Response, label: &str, on: bool, idle: Color32, size: f32) {
-    let (fill, ink) = if resp.hovered() { (pl().text, pl().bg) } else if on { (glass(0.20), pl().text) } else { (idle, glass(0.75)) };
-    ui.painter().rect_filled(r, r.height() / 2.0, fill);
+    let pressed = resp.is_pointer_button_down_on();
+    let (fill, stroke, ink) = if pressed {
+        (pl().text, Stroke::NONE, pl().bg)
+    } else if on {
+        if resp.hovered() { (glass(0.24), Stroke::new(1.0, glass(0.36)), pl().text) }
+        else { (glass(0.18), Stroke::new(1.0, glass(0.28)), pl().text) }
+    } else if resp.hovered() {
+        (glass(0.11), Stroke::new(1.0, glass(0.20)), pl().text)
+    } else {
+        (idle, Stroke::NONE, glass(0.72))
+    };
+    ui.painter().rect(r, r.height() / 2.0, fill, stroke, StrokeKind::Inside);
     ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, FontId::new(size, FontFamily::Name("bold".into())), ink);
 }
 fn pill(ui: &mut egui::Ui, label: &str, on: bool, size: f32) -> bool {
     let w = ui.painter().layout_no_wrap(label.into(), FontId::new(size, FontFamily::Name("bold".into())), pl().text).size().x;
     let (r, resp) = ui.allocate_exact_size(vec2(w + 30.0, size + 18.0), Sense::click());
-    capsule(ui, r, &resp, label, on, glass(0.07), size);
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    capsule(ui, r, &resp, label, on, glass(0.06), size);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, label));
     resp.clicked()
 }
-// The main button: a filled pill with a drawn triangle (the U+25B6 glyph renders as a blue emoji box in egui's fonts)
+// The main PLAY button: luminous frosted glass at rest, brighter + rim on hover, solid white when pressed (accent in Boreal light theme).
 fn play_btn(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| {
-        let ink = pl().on_accent;
-        let label = ui.painter().layout_no_wrap(label.into(), FontId::new(14.5, FontFamily::Name("bold".into())), ink);
-        let (r, resp) = ui.allocate_exact_size(vec2(label.size().x + 66.0, 42.0), Sense::click());
-        ui.painter().rect_filled(r, 21.0, if resp.hovered() { pl().accent.gamma_multiply(0.88) } else { pl().accent });
+        let measure = ui.painter().layout_no_wrap(label.into(), FontId::new(14.5, FontFamily::Name("bold".into())), pl().text);
+        let (r, resp) = ui.allocate_exact_size(vec2(measure.size().x + 66.0, 42.0), Sense::click());
+        let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+        let pressed = enabled && resp.is_pointer_button_down_on();
+        let hot = enabled && resp.hovered();
+        let (fill, stroke, ink) = if pl().light {
+            let f = if pressed { pl().accent.gamma_multiply(0.80) } else if hot { pl().accent.gamma_multiply(0.90) } else { pl().accent };
+            (f, Stroke::NONE, pl().on_accent)
+        } else if pressed {
+            (pl().text, Stroke::NONE, pl().bg)
+        } else if hot {
+            (glass(0.28), Stroke::new(1.0, glass(0.42)), pl().text)
+        } else {
+            (glass(0.20), Stroke::new(1.0, glass(0.28)), pl().text)
+        };
+        ui.painter().rect(r, 21.0, fill, stroke, StrokeKind::Inside);
+        let galley = ui.painter().layout_no_wrap(label.into(), FontId::new(14.5, FontFamily::Name("bold".into())), ink);
         let (x, cy) = (r.left() + 24.0, r.center().y);
         ui.painter().add(egui::Shape::convex_polygon(vec![egui::pos2(x, cy - 6.5), egui::pos2(x, cy + 6.5), egui::pos2(x + 11.0, cy)], ink, Stroke::NONE));
-        ui.painter().galley(egui::pos2(x + 19.0, cy - label.size().y / 2.0), label, ink);
+        ui.painter().galley(egui::pos2(x + 19.0, cy - galley.size().y / 2.0), galley, ink);
         resp
     }).inner
 }
-fn glass_btn(label: &str) -> egui::Button<'static> { egui::Button::new(bold(label).color(pl().text).size(14.0)).fill(pl().raise.gamma_multiply(0.85)).stroke(Stroke::new(1.0, glass(0.17))).corner_radius(21.0).min_size(vec2(96.0, 42.0)) }
+// Secondary glass pill button: borderless at rest, lifts with subtle hairline on hover, solid white when pressed.
+fn glass_btn(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let measure = ui.painter().layout_no_wrap(label.into(), FontId::new(14.0, FontFamily::Name("bold".into())), pl().text);
+        let (r, resp) = ui.allocate_exact_size(vec2((measure.size().x + 40.0).max(96.0), 42.0), Sense::click());
+        let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+        let pressed = enabled && resp.is_pointer_button_down_on();
+        let hot = enabled && resp.hovered();
+        let (fill, stroke, ink) = if pressed {
+            (pl().text, Stroke::NONE, pl().bg)
+        } else if hot {
+            (glass(0.15), Stroke::new(1.0, glass(0.24)), pl().text)
+        } else {
+            (glass(0.09), Stroke::NONE, glass(0.88))
+        };
+        ui.painter().rect(r, 21.0, fill, stroke, StrokeKind::Inside);
+        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, FontId::new(14.0, FontFamily::Name("bold".into())), ink);
+        resp
+    }).inner
+}
 // A gradient of colour stops (0..1) over a rectangle, left to right or top to bottom.
 fn fade(p: &egui::Painter, r: egui::Rect, across: bool, stops: &[(f32, Color32)]) {
     let mut mesh = egui::Mesh::default();
@@ -479,6 +576,10 @@ fn addon_matches(a: &Value, q: &str, kind: &str) -> bool {
     let types: Vec<&str> = arr(&a["types"]).iter().filter_map(|t| t.as_str()).collect();
     let kind_ok = match kind { "" => true, "other" => types.iter().any(|t| *t != "movie" && *t != "series"), k => types.contains(&k) };
     kind_ok && (q.is_empty() || s(a, "name").to_lowercase().contains(q) || s(a, "description").to_lowercase().contains(q))
+}
+// Horizontal carousel scroll area without the floating scrollbar thumb that looks like an underline under the first card.
+fn hscroll(id: impl std::hash::Hash + std::fmt::Debug) -> egui::ScrollArea {
+    egui::ScrollArea::horizontal().id_salt(id).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
 }
 // Paints a remote logo only once it has loaded: egui's own error and spinner marks would sit on top of the initial placeholder
 fn paint_logo(ui: &egui::Ui, url: &str, r: egui::Rect) {
@@ -587,6 +688,30 @@ mod artwork_tests {
     }
 
     #[test]
+    fn bundled_provider_logos_are_all_decodable() {
+        let logos: [(&str, &[u8]); 13] = [
+            ("8", include_bytes!("../assets/providers/netflix.png")),
+            ("9", include_bytes!("../assets/providers/prime.png")),
+            ("350", include_bytes!("../assets/providers/apple.png")),
+            ("337", include_bytes!("../assets/providers/disney.png")),
+            ("15", include_bytes!("../assets/providers/hulu.png")),
+            ("1899", include_bytes!("../assets/providers/max.png")),
+            ("531", include_bytes!("../assets/providers/paramount.png")),
+            ("386", include_bytes!("../assets/providers/peacock.png")),
+            ("283", include_bytes!("../assets/providers/crunchyroll.png")),
+            ("73", include_bytes!("../assets/providers/tubi.png")),
+            ("99", include_bytes!("../assets/providers/shudder.png")),
+            ("11", include_bytes!("../assets/providers/mubi.png")),
+            ("430", include_bytes!("../assets/providers/hidive.jpg")),
+        ];
+        for (id, bytes) in logos {
+            assert!(provider_logo(id).is_some(), "missing provider_logo for {id}");
+            let img = image::load_from_memory(bytes).expect("provider logo should decode");
+            assert!(img.width() >= 32 && img.height() >= 32, "logo {id} too small");
+        }
+    }
+
+    #[test]
     fn trailer_uses_valid_provider_ids_only() {
         assert_eq!(trailer_id(&json!({"trailerStreams":[{"ytId":"bad?secret=1"},{"ytId":"Abc_123-xyz"}]})), Some("Abc_123-xyz"));
         assert_eq!(trailer_id(&json!({"trailers":[{"type":"Trailer","source":"Abc_123-xyz"}]})), Some("Abc_123-xyz"));
@@ -677,6 +802,7 @@ struct App {
     recent: Option<Job>,                   // recent searches, listed under the empty search box
     recent_open: Option<egui::Rect>,       // that list is open under the search box at this rect
     next_settings: Option<Job>,
+    p2p_settings: Option<Job>,
     rd_settings: Option<Job>,
     trakt_id: String,
     trakt_secret: String,
@@ -771,7 +897,7 @@ pub fn run(st: Shared) {
         let saved_kind: &'static str = match saved["addonsKind"].as_str() { Some("movie") => "movie", Some("series") => "series", Some("other") => "other", _ => "" };
         let profiles = core::api(&st, "/api/profiles", &HashMap::new(), None).ok().flatten().unwrap_or(Value::Null);
         let gate = profiles["ask"] == true; // more than one profile, or a locked main one: ask who is watching first
-        let mut app = App { st, view: View::Home, inspect: None, profs: None, prof_list: profiles, back: None, me_open: None, prof_gate: gate, prof_new: String::new(), prof_edit: None, prof_confirm: None, pin: None, query: String::new(), focus_search: false, app_update: None, library: None, age_overrides: None, ov_prof: String::new(), ov_key: String::new(), ov_is_series: false, mylist: None, mylist_last: Value::Null, lib_poll: None, lib_at: std::time::Instant::now(), catalogs: None, rows: HashMap::new(), more: HashMap::new(), disc: 0, browse_mode: 0, browse_type: "movie", browse_genre: String::new(), browse_provider: String::new(), browse_sort: String::new(), browse_page: 1, browse_pages: 1, browse_anime_cat: String::new(), browse_anime_step: 0, browse_job: None, page: None, season: None, quality: "", featured: 0, feature_mix: None, feature_random: RandomState::new(), hero: None, hero_art: None, similar: None, to_top: false, streams: None, addon_url: String::new(), catalogues: [None, None], addon_tab: saved_tab, addon_kind: saved_kind, addon_limit: 30, addon_key: (usize::MAX, "", String::new()), addon_q: String::new(), cfg_open: None, cfg_err: None, shared: None, config_new: None, updates: None, updates_at: std::time::Instant::now(), catalogues_stale: false, configuring: None, tmdb_key: String::new(), rd_key: String::new(), settings_tab: 0, coll_sort: String::new(), coll_page: 1, coll_pages: 1, coll_step: 0, trend_rows: HashMap::new(), srv_rows: HashMap::new(), recent: None, recent_open: None, next_settings: None, rd_settings: None, tmdb_settings: None, trakt_id: String::new(), trakt_secret: String::new(), trakt_settings: None, sub_settings: None, trakt_code: None, trakt_polled: std::time::Instant::now(), status: Arc::default(), pending: Arc::default(), player: None, fullscreen: false, on_top: false, after: None };
+        let mut app = App { st, view: View::Home, inspect: None, profs: None, prof_list: profiles, back: None, me_open: None, prof_gate: gate, prof_new: String::new(), prof_edit: None, prof_confirm: None, pin: None, query: String::new(), focus_search: false, app_update: None, library: None, age_overrides: None, ov_prof: String::new(), ov_key: String::new(), ov_is_series: false, mylist: None, mylist_last: Value::Null, lib_poll: None, lib_at: std::time::Instant::now(), catalogs: None, rows: HashMap::new(), more: HashMap::new(), disc: 0, browse_mode: 0, browse_type: "movie", browse_genre: String::new(), browse_provider: String::new(), browse_sort: String::new(), browse_page: 1, browse_pages: 1, browse_anime_cat: String::new(), browse_anime_step: 0, browse_job: None, page: None, season: None, quality: "", featured: 0, feature_mix: None, feature_random: RandomState::new(), hero: None, hero_art: None, similar: None, to_top: false, streams: None, addon_url: String::new(), catalogues: [None, None], addon_tab: saved_tab, addon_kind: saved_kind, addon_limit: 30, addon_key: (usize::MAX, "", String::new()), addon_q: String::new(), cfg_open: None, cfg_err: None, shared: None, config_new: None, updates: None, updates_at: std::time::Instant::now(), catalogues_stale: false, configuring: None, tmdb_key: String::new(), rd_key: String::new(), settings_tab: 0, coll_sort: String::new(), coll_page: 1, coll_pages: 1, coll_step: 0, trend_rows: HashMap::new(), srv_rows: HashMap::new(), recent: None, recent_open: None, next_settings: None, p2p_settings: None, rd_settings: None, tmdb_settings: None, trakt_id: String::new(), trakt_secret: String::new(), trakt_settings: None, sub_settings: None, trakt_code: None, trakt_polled: std::time::Instant::now(), status: Arc::default(), pending: Arc::default(), player: None, fullscreen: false, on_top: false, after: None };
         app.go(&cc.egui_ctx, if gate { View::Profiles } else { View::Home });
         Ok(Box::new(app))
     }));
@@ -921,6 +1047,7 @@ impl App {
                 self.trakt_settings = Some(job(ctx, &self.st, "/api/settings/trakt", &[], None));
                 self.sub_settings = Some(job(ctx, &self.st, "/api/settings/subtitles", &[], None));
                 self.next_settings = Some(job(ctx, &self.st, "/api/settings/autonext", &[], None));
+                self.p2p_settings = Some(job(ctx, &self.st, "/api/settings/p2p", &[], None));
                 self.age_overrides = Some(job(ctx, &self.st, "/api/age/overrides", &[], None));
             }
             _ => {}
@@ -1022,7 +1149,7 @@ impl App {
                 title_row(ui, true, "Play the next episode automatically", "Up next counts down 10 seconds at the end of an episode", |ui| {
                     if let Some(Ok(v)) = peek(&self.next_settings) {
                         let mut on = v["on"] == true;
-                        if ui.checkbox(&mut on, "").changed() { self.next_settings = Some(job(ctx, &self.st, "/api/settings/autonext", &[], Some(json!({ "on": on })))) }
+                        if pill_toggle(ui, &mut on) { self.next_settings = Some(job(ctx, &self.st, "/api/settings/autonext", &[], Some(json!({ "on": on })))) }
                     } else if !matches!(peek(&self.next_settings), Some(Err(_))) { ui.spinner(); }
                 });
             });
@@ -1049,17 +1176,20 @@ impl App {
                     } else if !matches!(peek(&self.sub_settings), Some(Err(_))) { ui.spinner(); }
                 });
             });
+            group(ui, "P2P Torrents", |ui| {
+                title_row(ui, true, "Enable P2P torrent streaming", "Stream torrent-only addons natively without debrid (exposes your IP to peers unless using a VPN)", |ui| {
+                    if let Some(Ok(v)) = peek(&self.p2p_settings) {
+                        let mut on = v["on"] == true;
+                        if pill_toggle(ui, &mut on) { self.p2p_settings = Some(job(ctx, &self.st, "/api/settings/p2p", &[], Some(json!({ "on": on })))) }
+                    } else if !matches!(peek(&self.p2p_settings), Some(Err(_))) { ui.spinner(); }
+                });
+            });
             }
             3 => group(ui, "Theme", |ui| {
                 title_row(ui, true, "Appearance", "Cinema (TV look), Boreal (light), or Harbor (classic)", |ui| {
                     let cur = THEME.load(std::sync::atomic::Ordering::Relaxed);
                     for (i, pal) in PALS.iter().enumerate().rev() { // right-to-left, so reversed to read Cinema, Boreal, Harbor
-                        let active = cur == i;
-                        let fill = if active { pl().accent } else { glass(0.10) };
-                        let fg = if active { pl().on_accent } else { pl().text };
-                        let btn = egui::Button::new(RichText::new(pal.name).color(fg).strong()).fill(fill)
-                            .stroke(Stroke::new(1.0, if active { pl().accent } else { pl().line })).corner_radius(16.0);
-                        if ui.add(btn).clicked() {
+                        if pill(ui, pal.name, cur == i, 13.5) && cur != i {
                             THEME.store(i, std::sync::atomic::Ordering::Relaxed);
                             let _ = std::fs::write("theme.txt", pal.name);
                             apply(ctx);
@@ -1158,7 +1288,7 @@ impl App {
                     let w = year.size().x + gap + star.size().x;
                     if w > 0.0 { // year and rating in a pill at the foot
                         let r = egui::Rect::from_center_size(rect.center_bottom() - vec2(0.0, 20.0), vec2(w + 20.0, 22.0));
-                        p.rect(r, 11.0, Color32::from_black_alpha(176), Stroke::new(1.0, Color32::from_white_alpha(34)), StrokeKind::Inside);
+                        p.rect_filled(r, 11.0, Color32::from_black_alpha(176));
                         let (x, y) = (r.left() + 10.0, r.center().y);
                         let at = x + year.size().x + gap;
                         p.galley(egui::pos2(x, y - year.size().y / 2.0), year, Color32::WHITE);
@@ -1180,7 +1310,7 @@ impl App {
                     p.rect_stroke(r, 6.0, Stroke::new(1.0, Color32::from_white_alpha(60)), StrokeKind::Inside);
                     p.galley(r.min + vec2(6.0, 3.0), g, c(0xffd39b));
                 }
-                if resp.hovered() { p.rect_stroke(rect, 12.0, Stroke::new(3.0, pl().accent), StrokeKind::Inside); }
+                if resp.hovered() { p.rect_stroke(rect, 12.0, Stroke::new(2.0, pl().accent.gamma_multiply(0.85)), StrokeKind::Inside); }
             }
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, s(m, "name")));
             let resp = if cut { resp.on_hover_text(s(m, "name")) } else { resp };
@@ -1272,14 +1402,14 @@ impl App {
         let w = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
         let text_w = (w * 0.5).clamp(240.0, 600.0);
-        let body = egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + text_w, rect.bottom() - 26.0));
+        let body = egui::Rect::from_min_max(rect.min + vec2(0.0, 12.0), egui::pos2(rect.left() + text_w, rect.bottom() - 26.0));
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::bottom_up(egui::Align::Min))); // built from the buttons up
         inner.allocate_ui_with_layout(vec2(text_w, 42.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let detail = View::Detail(s(m, "type").into(), s(m, "id").into(), m["sourceAddon"].as_u64());
             if play_btn(ui, "PLAY", true).clicked() {
                 if let Some(b) = best { act.play = Some((b.clone(), m.clone())) } else { act.go = Some(detail.clone()) }
             }
-            if ui.add(glass_btn("Details")).clicked() { act.go = Some(detail) }
+            if glass_btn(ui, "Details", true).clicked() { act.go = Some(detail) }
         });
         inner.add_space(14.0);
         let full = s(m, "description");
@@ -1292,7 +1422,7 @@ impl App {
         inner.add_space(4.0);
         inner.label(bold(info).color(glass(0.82)).size(13.5));
         inner.add_space(10.0);
-        title_art(&mut inner, m, vec2(text_w.min(360.0), (h * 0.30).clamp(70.0, 150.0)), if w < 720.0 { 30.0 } else { 46.0 });
+        title_art(&mut inner, m, vec2(text_w.min(340.0), (h - 190.0).clamp(54.0, 120.0)), if w < 720.0 { 30.0 } else { 44.0 });
 
         let n = metas.len();
         if n > 1 && w >= 560.0 { // slide bars, the current one long, between two chevrons
@@ -1438,24 +1568,35 @@ impl App {
     fn msg<T>(ui: &mut egui::Ui, r: &Option<Result<Value, String>>, f: impl FnOnce(&mut egui::Ui, &Value) -> T) {
         match r { None => { ui.spinner(); } Some(Err(e)) => { ui.colored_label(Color32::LIGHT_RED, e); } Some(Ok(v)) => { f(ui, v); } }
     }
-    // The streaming services in one glass bar at the foot of the hero; each opens that service's popular titles via TMDB watch providers.
-    fn provider_tiles(ui: &mut egui::Ui, act: &mut Act) {
-        egui::Frame::new().fill(pl().panel.gamma_multiply(0.72)).stroke(Stroke::new(1.0, glass(0.09))).corner_radius(20.0).inner_margin(egui::Margin { left: 12, right: 12, top: 12, bottom: 2 }).show(ui, |ui| {
-            egui::ScrollArea::horizontal().id_salt("services").show(ui, |ui| { ui.horizontal(|ui| {
+    // The streaming services enabled in installed catalogue addons (e.g. Streaming Catalogs), in a borderless row at the foot of the hero.
+    fn provider_tiles(ui: &mut egui::Ui, act: &mut Act, cats: &[Value]) {
+        let providers = available_providers(cats);
+        if providers.is_empty() { return }
+        hscroll("services").show(ui, |ui| {
+            ui.horizontal(|ui| {
                 let gap = ui.spacing().item_spacing.x;
-                let w = ((ui.available_width() + gap) / PROVIDERS.len() as f32 - gap).max(98.0); // all of them on a wide window, a scrolling row on a small one
-                for (name, id, col, logo, typ) in PROVIDERS {
+                let w = ((ui.available_width() + gap) / providers.len() as f32 - gap).clamp(94.0, 140.0);
+                for (name, id, col, _, typ) in providers {
                     let (r, resp) = ui.allocate_exact_size(vec2(w, 78.0), Sense::click());
                     let hot = resp.hovered();
-                    ui.painter().rect(r, 13.0, if hot { pl().text } else { glass(0.05) }, Stroke::new(1.0, if hot { pl().text } else { c(col).gamma_multiply(0.45) }), StrokeKind::Inside);
-                    let ic = egui::Rect::from_center_size(r.center() - vec2(0.0, 11.0), vec2(38.0, 38.0));
-                    ui.painter().rect_filled(ic, 9.0, c(col));
-                    if logo.is_empty() { ui.painter().text(ic.center(), egui::Align2::CENTER_CENTER, &name[..1], FontId::new(20.0, FontFamily::Name("bold".into())), Color32::WHITE); } else { Self::cover(ui, &format!("https://image.tmdb.org/t/p/w92{logo}"), ic, 9.0, 0.5); }
-                    ui.painter().text(r.center_bottom() - vec2(0.0, 15.0), egui::Align2::CENTER_CENTER, name, FontId::new(12.0, FontFamily::Name("bold".into())), if hot { pl().bg } else { glass(0.82) });
+                    if hot {
+                        ui.painter().rect(r, 14.0, glass(0.09), Stroke::new(1.0, glass(0.16)), StrokeKind::Inside);
+                    }
+                    let ic = egui::Rect::from_center_size(r.center() - vec2(0.0, 11.0), vec2(40.0, 40.0));
+                    if let Some(src) = provider_logo(id) {
+                        egui::Image::new(src).corner_radius(10.0).fit_to_exact_size(ic.size()).paint_at(ui, ic);
+                    } else {
+                        ui.painter().rect_filled(ic, 10.0, c(col));
+                        ui.painter().text(ic.center(), egui::Align2::CENTER_CENTER, &name[..1], FontId::new(20.0, FontFamily::Name("bold".into())), Color32::WHITE);
+                    }
+                    ui.painter().text(r.center_bottom() - vec2(0.0, 14.0), egui::Align2::CENTER_CENTER, name, FontId::new(12.0, FontFamily::Name("bold".into())), if hot { pl().text } else { glass(0.76) });
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-                    if resp.on_hover_text("Browse what is on this service. Playback uses your installed stream addons.").clicked() { act.go = Some(View::Collection(format!("On {name}"), typ.into(), String::new(), id.into())) }
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Browse what is on this service. Playback uses your installed stream addons.").clicked() {
+                        act.go = Some(View::Collection(format!("On {name}"), typ.into(), String::new(), id.into()));
+                    }
                 }
-            }); ui.add_space(4.0); }); // room for the scroll bar under the tiles
+            });
+            ui.add_space(4.0);
         });
     }
 
@@ -1481,14 +1622,22 @@ impl App {
         ui.painter().text(egui::pos2(brand_r.left() + 18.0, brand_r.center().y), egui::Align2::LEFT_CENTER, "MewtFlick", FontId::new(18.0, FontFamily::Name("bold".into())), pl().text);
         if bresp.clicked() { act.go = Some(View::Home) }
 
-        // Top-center floating search squircle
+        // Top-center floating search squircle (borderless at rest, seamless hairline on hover/focus)
         let find_w = (full * 0.34).clamp(180.0, 340.0);
         let search_box = egui::Rect::from_center_size(egui::pos2(bar.center().x, bar.center().y), vec2(find_w, h - 2.0));
-        ui.painter().add(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(110) }.as_shape(search_box, 14.0));
-        ui.painter().rect(search_box, 14.0, pl().panel.gamma_multiply(0.84), Stroke::new(1.0, glass(0.12)), StrokeKind::Inside);
-        ui.painter().text(egui::pos2(search_box.left() + 18.0, search_box.center().y), egui::Align2::CENTER_CENTER, "\u{E721}", FontId::new(13.5, FontFamily::Name("icons".into())), glass(0.72));
         let find = egui::Rect::from_min_size(egui::pos2(search_box.left() + 34.0, search_box.center().y - 12.0), vec2(search_box.width() - 46.0, 24.0));
+        let search_hot = ui.rect_contains_pointer(search_box);
+        let search_bg_idx = ui.painter().add(egui::Shape::Noop);
+        ui.painter().text(egui::pos2(search_box.left() + 18.0, search_box.center().y), egui::Align2::CENTER_CENTER, "\u{E721}", FontId::new(13.5, FontFamily::Name("icons".into())), glass(0.72));
         let r = ui.put(find, egui::TextEdit::singleline(&mut self.query).frame(egui::Frame::NONE).hint_text("Search movies and series…").desired_width(find.width()).align(egui::Align2::LEFT_CENTER).min_size(find.size()).font(FontId::proportional(14.0)));
+        let search_active = search_hot || r.has_focus();
+        ui.painter().set(search_bg_idx, egui::Shape::Rect(egui::epaint::RectShape::new(
+            search_box,
+            14.0,
+            if search_active { glass(0.10) } else { glass(0.06) },
+            if search_active { Stroke::new(1.0, glass(0.20)) } else { Stroke::NONE },
+            StrokeKind::Inside,
+        )));
         if self.focus_search { r.request_focus(); self.focus_search = false; }
         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             let q = self.query.trim().to_string();
@@ -1497,12 +1646,11 @@ impl App {
         }
         if r.gained_focus() || r.clicked() { self.recent = Some(job(ctx, &self.st, "/api/recent", &[], None)); self.recent_open = Some(r.rect) }
 
-        // Top-right profile avatar button
+        // Top-right profile avatar button (borderless at rest, seamless ring on hover)
         let av_r = egui::Rect::from_center_size(egui::pos2(bar.right() - 20.0, bar.center().y), vec2(40.0, 40.0));
         let aresp = ui.interact(av_r, ui.scope_id().with("me"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Profile and settings");
-        ui.painter().circle(av_r.center(), 18.5, pl().panel.gamma_multiply(0.84), Stroke::new(1.0, glass(0.14)));
-        avatar_round(ui, av_r.center(), 15.5, &self.me());
-        if aresp.hovered() || self.me_open.is_some() || matches!(self.view, View::Settings) { ui.painter().circle_stroke(av_r.center(), 18.5, Stroke::new(2.0, pl().text)); }
+        avatar_round(ui, av_r.center(), 16.0, &self.me());
+        if aresp.hovered() || self.me_open.is_some() || matches!(self.view, View::Settings) { ui.painter().circle_stroke(av_r.center(), 19.0, Stroke::new(1.5, glass(0.45))); }
         if aresp.clicked() { self.me_open = if self.me_open.is_some() { None } else { Some(av_r) } }
     }
 
@@ -1524,16 +1672,22 @@ impl App {
             let total_w = pad * 2.0 + widths.iter().sum::<f32>() + gap * (tabs.len() as f32 - 1.0);
             let (dock, _) = ui.allocate_exact_size(vec2(total_w, h), Sense::hover());
             ui.painter().add(egui::Shadow { offset: [0, 10], blur: 26, spread: 0, color: Color32::from_black_alpha(150) }.as_shape(dock, 15.0));
-            ui.painter().rect(dock, 15.0, pl().panel.gamma_multiply(0.90), Stroke::new(1.0, glass(0.14)), StrokeKind::Inside);
+            ui.painter().rect_filled(dock, 15.0, pl().panel.gamma_multiply(0.88));
             let mut x = dock.left() + pad;
             for (i, (icon, label, v)) in tabs.into_iter().enumerate() {
                 let w = widths[i];
                 let r = egui::Rect::from_min_size(egui::pos2(x, dock.top() + 5.0), vec2(w, h - 10.0));
                 let on = std::mem::discriminant(&self.view) == std::mem::discriminant(&v);
                 let resp = ui.interact(r, ui.scope_id().with(("dock_tab", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label);
-                let bg = if on { pl().accent } else if resp.hovered() { glass(0.12) } else { Color32::TRANSPARENT };
-                let fg = if on { pl().on_accent } else if resp.hovered() { pl().text } else { glass(0.72) };
-                if bg != Color32::TRANSPARENT { ui.painter().rect_filled(r, 10.0, bg); }
+                let pressed = resp.is_pointer_button_down_on();
+                let fg = if pressed { pl().bg } else if on || resp.hovered() { pl().text } else { glass(0.68) };
+                if pressed {
+                    ui.painter().rect_filled(r, 10.0, pl().text);
+                } else if on {
+                    ui.painter().rect(r, 10.0, if resp.hovered() { glass(0.22) } else { glass(0.16) }, Stroke::new(1.0, glass(0.24)), StrokeKind::Inside);
+                } else if resp.hovered() {
+                    ui.painter().rect(r, 10.0, glass(0.10), Stroke::new(1.0, glass(0.15)), StrokeKind::Inside);
+                }
                 if on {
                     ui.painter().text(egui::pos2(r.left() + 18.0, r.center().y), egui::Align2::CENTER_CENTER, icon, FontId::new(13.5, FontFamily::Name("icons".into())), fg);
                     ui.painter().text(egui::pos2(r.left() + 33.0, r.center().y), egui::Align2::LEFT_CENTER, label, FontId::new(13.0, FontFamily::Name("bold".into())), fg);
@@ -1726,9 +1880,11 @@ impl App {
     }
 
     fn play(&mut self, x: &Value, m: &Value, typ: &str, vid: &str, label: &str) {
-        if self.player.is_some() || self.pending.lock().unwrap().is_some() || *self.status.lock().unwrap() == "Opening player…" { return }
+        let cur = self.status.lock().unwrap().clone();
+        if self.player.is_some() || self.pending.lock().unwrap().is_some() || cur == "Opening player…" || cur == "Connecting to P2P peers…" { return }
         let (st, status, pending, x, m, typ, vid, label) = (self.st.clone(), self.status.clone(), self.pending.clone(), x.clone(), m.clone(), typ.to_string(), vid.to_string(), label.to_string());
-        *status.lock().unwrap() = "Opening player…".into();
+        let is_p2p = s(&x, "url").is_empty() && !s(&x, "infoHash").is_empty();
+        *status.lock().unwrap() = if is_p2p { "Connecting to P2P peers…".into() } else { "Opening player…".into() };
         thread::spawn(move || open(&st, &status, &pending, &x, &m, &typ, &vid, &label));
     }
 
@@ -1756,8 +1912,9 @@ impl App {
         thread::spawn(move || {
             let q = HashMap::from([("type".to_string(), n.typ.clone()), ("id".to_string(), n.vid.clone())]);
             let list = core::api(&st, "/api/streams", &q, None).ok().flatten().unwrap_or(Value::Null);
-            let mut v: Vec<&Value> = arr(&list).iter().collect();
-            v.sort_by_key(|x| !App::cached(x));
+            let p2p = core::p2p_enabled(&st);
+            let mut v: Vec<&Value> = arr(&list).iter().filter(|x| !s(x, "url").is_empty() || (p2p && !s(x, "infoHash").is_empty())).collect();
+            v.sort_by_key(|x| if !s(x, "url").is_empty() { if App::cached(x) { 0 } else { 1 } } else { 2 });
             match v.iter().find(|x| App::cached(x) && App::quality(x) == n.q).or(v.first()) {
                 Some(x) => open(&st, &status, &pending, x, &n.m, &n.typ, &n.vid, &n.label),
                 None => *status.lock().unwrap() = "No sources for the next episode".into(),
@@ -2117,6 +2274,7 @@ impl App {
             mpv.request_stop();
         }
         if p.closing && mpv.freed() {
+            crate::torrent::stop_active_async();
             ctx.send_viewport_cmd(egui::ViewportCommand::Title("MewtFlick".into()));
             if self.fullscreen { self.fullscreen = false; ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false)) }
             if self.on_top { self.on_top = false; ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal)) }
@@ -2149,8 +2307,18 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 for g in genre_list.iter().take(5) {
                     let gid = genre_id_for(g, typ);
-                    let resp = ui.add(egui::Button::new(RichText::new(*g).size(12.0).color(glass(0.85))).fill(glass(0.08)).stroke(Stroke::new(1.0, glass(0.14))).corner_radius(999.0).min_size(vec2(0.0, 24.0)));
-                    if !gid.is_empty() && resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Browse {g}")).clicked() {
+                    let w = ui.painter().layout_no_wrap((*g).into(), FontId::proportional(12.0), pl().text).size().x;
+                    let (r, resp) = ui.allocate_exact_size(vec2(w + 22.0, 26.0), Sense::click());
+                    let clickable = !gid.is_empty();
+                    let resp = if clickable { resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Browse {g}")) } else { resp };
+                    let pressed = clickable && resp.is_pointer_button_down_on();
+                    let hot = clickable && resp.hovered();
+                    let (fill, stroke, ink) = if pressed { (pl().text, Stroke::NONE, pl().bg) }
+                        else if hot { (glass(0.14), Stroke::new(1.0, glass(0.22)), pl().text) }
+                        else { (glass(0.07), Stroke::NONE, glass(0.82)) };
+                    ui.painter().rect(r, 13.0, fill, stroke, StrokeKind::Inside);
+                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, *g, FontId::proportional(12.0), ink);
+                    if clickable && resp.clicked() {
                         act.go = Some(View::Collection(format!("{g} {}", if typ == "series" { "series" } else { "movies" }), typ.into(), gid.into(), String::new()));
                     }
                 }
@@ -2160,7 +2328,8 @@ impl App {
         if !s(m, "description").is_empty() { ui.add(egui::Label::new(RichText::new(s(m, "description")).color(glass(0.88)).size(15.0)).wrap()); }
         ui.add_space(12.0);
         let streams = self.streams.as_ref().and_then(|(_, _, j)| peek(&Some(j.clone())));
-        let best = streams.as_ref().and_then(|r| r.as_ref().ok()).and_then(Self::best_stream);
+        let p2p = core::p2p_enabled(&self.st);
+        let best = streams.as_ref().and_then(|r| r.as_ref().ok()).and_then(|l| Self::best_stream(l, p2p));
         let saved = arr(&self.mylist_last["list"]).iter().any(|item| s(item, "id") == s(m, "id"));
         let list_answer = peek(&self.mylist); // only an error stays here: an answer is taken over at once
         let list_busy = self.mylist.is_some() && list_answer.is_none();
@@ -2172,16 +2341,16 @@ impl App {
             }
             }
             let trailer = trailer_id(m);
-            if ui.add_enabled(trailer.is_some(), glass_btn("Trailer")).on_disabled_hover_text("No trailer available").clicked() {
+            if glass_btn(ui, "Trailer", trailer.is_some()).on_disabled_hover_text("No trailer available").clicked() {
                 act.trailer = trailer.map(|id| (id.to_owned(), s(m, "name").to_owned()));
             }
             if !s(m, "id").starts_with("livetv:game:") { // live games stay out of the library
             let text = if list_busy { "Updating My List…" } else if saved { "✓ My List" } else { "+ My List" };
-            if ui.add_enabled(!list_busy && !self.mylist_last.is_null(), glass_btn(text)).clicked() {
+            if glass_btn(ui, text, !list_busy && !self.mylist_last.is_null()).clicked() {
                 act.list = Some(if saved { json!({ "remove": m["id"] }) } else { json!({ "add": m }) });
             }
             if peek(&self.library).and_then(|r| r.ok()).is_some_and(|lib| lib[s(m, "id")].is_object()) {
-                if ui.add(glass_btn("✕ Remove progress")).clicked() { act.remove = Some(s(m, "id").to_string()) }
+                if glass_btn(ui, "✕ Remove progress", true).clicked() { act.remove = Some(s(m, "id").to_string()) }
             }
             }
         });
@@ -2190,7 +2359,7 @@ impl App {
         let cast = arr(&m["cast"]);
         if !cast.is_empty() {
             ui.label(bold("Cast").size(18.0));
-            egui::ScrollArea::horizontal().id_salt("detail_cast").show(ui, |ui| {
+            hscroll("detail_cast").show(ui, |ui| {
                 ui.horizontal_top(|ui| for person in cast {
                     let name = person.as_str().unwrap_or_else(|| s(person, "name"));
                     if name.is_empty() { continue }
@@ -2219,7 +2388,8 @@ impl App {
             (label, if label == "Released" { text.split('T').next().unwrap_or("").to_owned() } else { text })
         }).filter(|(_, text)| !text.is_empty()).collect();
         if !facts.is_empty() {
-            egui::Frame::new().fill(pl().panel.gamma_multiply(0.82)).stroke(Stroke::new(1.0, glass(0.12))).corner_radius(18.0).show(ui, |ui| {
+            let (fill, stroke) = if pl().light { (Color32::from_white_alpha(175), Stroke::new(1.0, pl().line)) } else { (Color32::from_white_alpha(9), Stroke::NONE) };
+            egui::Frame::new().fill(fill).stroke(stroke).corner_radius(18.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (i, (label, text)) in facts.iter().enumerate() {
                     row(ui, i == 0, |ui| ui.horizontal_wrapped(|ui| {
@@ -2249,12 +2419,13 @@ impl App {
         if arr(&v).is_empty() { return }
         ui.add_space(24.0);
         Self::heading(ui, "More like this", None, 0);
-        egui::ScrollArea::horizontal().id_salt(("similar", id)).show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, act, arr(&v), lib, false)); });
+        hscroll(("similar", id)).show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, act, arr(&v), lib, false)); });
         ui.add_space(16.0);
     }
 
     fn movie_sources(&mut self, ui: &mut egui::Ui, m: &Value) {
-        egui::Frame::new().fill(pl().panel.gamma_multiply(0.96)).stroke(Stroke::new(1.0, pl().line)).corner_radius(20.0).inner_margin(18.0).show(ui, |ui| {
+        let (fill, stroke) = if pl().light { (pl().panel.gamma_multiply(0.96), Stroke::new(1.0, pl().line)) } else { (Color32::from_white_alpha(10), Stroke::NONE) };
+        egui::Frame::new().fill(fill).stroke(stroke).corner_radius(20.0).inner_margin(18.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(bold("Sources").size(20.0));
             if let Some((vid, label, j)) = self.streams.clone() {
@@ -2263,20 +2434,28 @@ impl App {
         });
     }
 
-    fn best_stream(list: &Value) -> Option<&Value> {
-        let playable = || arr(list).iter().filter(|x| !s(x, "url").is_empty());
-        playable().find(|x| Self::cached(x)).or_else(|| playable().next())
+    fn best_stream(list: &Value, p2p: bool) -> Option<&Value> {
+        let direct = || arr(list).iter().filter(|x| !s(x, "url").is_empty());
+        direct().find(|x| Self::cached(x))
+            .or_else(|| direct().next())
+            .or_else(|| if p2p { arr(list).iter().find(|x| s(x, "url").is_empty() && !s(x, "infoHash").is_empty()) } else { None })
     }
 
     // right-hand drawer of the details page: quality chips, then playable stream rows (cached "RD+" first, row 0 = "Best"),
     // followed by clickable external links (e.g. WatchHub) and a clear notice if torrent-only sources were hidden
     fn stream_rows(&mut self, ui: &mut egui::Ui, list: &Value, m: &Value, typ: &str, vid: &str, label: &str) {
-        let mut playable: Vec<&Value> = arr(list).iter().filter(|x| !s(x, "url").is_empty()).collect();
+        let p2p = core::p2p_enabled(&self.st);
+        let mut playable: Vec<&Value> = arr(list).iter().filter(|x| !s(x, "url").is_empty() || (p2p && !s(x, "infoHash").is_empty())).collect();
         let external: Vec<&Value> = arr(list).iter().filter(|x| {
             s(x, "url").is_empty() && { let u = s(x, "externalUrl"); u.starts_with("https://") || u.starts_with("http://") }
         }).collect();
-        let torrent_only = arr(list).iter().filter(|x| s(x, "url").is_empty() && !s(x, "infoHash").is_empty()).count();
-        playable.sort_by_key(|x| { let n = s(x, "name"); !(n.starts_with('[') && n.find("+]").is_some_and(|p| p < 6)) }); // stable: cached debrid streams start instantly
+        let hidden_torrents = if p2p { 0 } else { arr(list).iter().filter(|x| s(x, "url").is_empty() && !s(x, "infoHash").is_empty()).count() };
+        playable.sort_by_key(|x| {
+            if !s(x, "url").is_empty() {
+                let n = s(x, "name");
+                if n.starts_with('[') && n.find("+]").is_some_and(|p| p < 6) { 0 } else { 1 }
+            } else { 2 }
+        }); // stable: cached debrid first, then direct HTTP, then P2P torrents
         if !playable.is_empty() {
             ui.horizontal_wrapped(|ui| for (q, name) in [("", "All"), ("4K", "4K"), ("1080p", "1080p"), ("720p", "720p")] {
                 let on = self.quality == q;
@@ -2288,12 +2467,17 @@ impl App {
             }
             for (i, x) in shown.into_iter().enumerate() {
                 let n = s(x, "name");
-                let cached = n.starts_with('[') && n.find("+]").is_some_and(|p| p < 6);
+                let is_p2p = s(x, "url").is_empty() && !s(x, "infoHash").is_empty();
+                let cached = !is_p2p && n.starts_with('[') && n.find("+]").is_some_and(|p| p < 6);
                 let r = egui::Frame::new().fill(pl().raise).corner_radius(12.0).inner_margin(12.0).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
                         ui.label(bold(Self::quality(x)).size(16.0));
-                        ui.label(RichText::new(if cached { "Cached" } else { "Downloads first" }).color(if cached { pl().green } else { pl().warn }).size(12.0));
+                        if is_p2p {
+                            ui.label(RichText::new("P2P").color(pl().warn).size(12.0));
+                        } else {
+                            ui.label(RichText::new(if cached { "Cached" } else { "Downloads first" }).color(if cached { pl().green } else { pl().warn }).size(12.0));
+                        }
                         ui.label(RichText::new(s(x, "addonName")).color(pl().weak).size(12.0));
                         if i == 0 { ui.label(RichText::new("Best").color(pl().accent).size(12.0)); }
                     });
@@ -2331,17 +2515,16 @@ impl App {
                 if click.clicked() { ui.ctx().open_url(egui::OpenUrl::new_tab(ext_url)); }
             }
         }
-        if torrent_only > 0 {
+        if hidden_torrents > 0 {
             if !playable.is_empty() || !external.is_empty() { ui.add_space(8.0); }
-            let noun = if torrent_only == 1 { "source" } else { "sources" };
-            let msg = if playable.is_empty() {
-                format!("{torrent_only} torrent-only {noun} hidden — MewtFlick has no built-in BitTorrent engine. Add a Real-Debrid key in Settings → Accounts or install a debrid / direct-HTTP stream addon.")
-            } else {
-                format!("{torrent_only} torrent-only {noun} hidden (direct HTTP / debrid streams only).")
-            };
+            let noun = if hidden_torrents == 1 { "source" } else { "sources" };
+            let msg = format!("{hidden_torrents} P2P torrent {noun} hidden — add a Real-Debrid key in Settings → Accounts, or enable P2P torrent streaming in Settings → Playback.");
             ui.add(egui::Label::new(RichText::new(msg).color(pl().weak).size(12.5)).wrap());
+            if ui.add(egui::Button::new(bold("Enable P2P streaming").color(pl().text)).fill(pl().raise).corner_radius(16.0).min_size(vec2(0.0, 30.0))).clicked() {
+                self.p2p_settings = Some(job(ui.ctx(), &self.st, "/api/settings/p2p", &[], Some(json!({ "on": true }))));
+            }
         } else if playable.is_empty() && external.is_empty() {
-            ui.add(egui::Label::new(RichText::new("No streams found. Add a Real-Debrid key in Settings → Accounts, or install a debrid / direct-stream addon on the Addons page.").color(pl().weak)).wrap());
+            ui.add(egui::Label::new(RichText::new("No streams found. Add a Real-Debrid key in Settings → Accounts, or install a stream addon on the Addons page.").color(pl().weak)).wrap());
         }
     }
 }
@@ -2351,7 +2534,8 @@ impl eframe::App for App {
         let ctx = &root.ctx().clone();
         if self.player.is_none() {
             if let Some(n) = self.after.take() { self.play_next(n) }
-            if *self.status.lock().unwrap() == "Opening player…" { ctx.request_repaint_after(std::time::Duration::from_millis(100)) } // the play thread can't wake egui itself
+            let st_now = self.status.lock().unwrap().clone();
+            if st_now == "Opening player…" || st_now == "Connecting to P2P peers…" { ctx.request_repaint_after(std::time::Duration::from_millis(100)) } // the play thread can't wake egui itself
             let ready = self.pending.lock().unwrap().take();
             if let Some((mpv, title, progress, next)) = ready {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("MewtFlick — {title}")));
@@ -2440,7 +2624,8 @@ impl eframe::App for App {
                                 self.hero = Some((s(m, "id").into(), job(ctx, &self.st, "/api/streams", &[("type", "movie"), ("id", s(m, "id"))], None)));
                             }
                             let list = peek(&self.hero.as_ref().map(|h| h.1.clone())).and_then(|r| r.ok());
-                            let best = list.as_ref().and_then(Self::best_stream);
+                            let p2p = core::p2p_enabled(&self.st);
+                            let best = list.as_ref().and_then(|l| Self::best_stream(l, p2p));
                             let mut backdrop = s(m, "background").to_string();
                             if !backdrop.starts_with("http") && core::valid_tmdb_id("movie", s(m, "id")) {
                                 if self.hero_art.as_ref().is_none_or(|h| h.0 != s(m, "id")) {
@@ -2461,55 +2646,60 @@ impl eframe::App for App {
                         }
                     }
                     let cinema = !is_boreal() && !is_harbor();
-                    if !cinema { Self::provider_tiles(ui, &mut act); }
+                    let cat_list = cats.as_ref().and_then(|r| r.as_ref().ok()).map_or(&[][..], arr);
+                    if !cinema { Self::provider_tiles(ui, &mut act, cat_list); }
                     if !cont.is_empty() {
                         ui.add_space(if cinema { 6.0 } else { 14.0 });
                         Self::heading(ui, "Continue Watching", None, 0);
-                        egui::ScrollArea::horizontal().id_salt("cont").show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, &cont, &lib, true)); });
+                        hscroll("cont").show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, &cont, &lib, true)); });
                     }
-                    if cinema {
+                    if cinema && !available_providers(cat_list).is_empty() {
                         ui.add_space(14.0);
-                        Self::provider_tiles(ui, &mut act);
+                        Self::provider_tiles(ui, &mut act, cat_list);
                     }
                     let watchlist = self.server_row("/api/trakt/watchlist");
                     if !arr(&watchlist).is_empty() {
                         ui.add_space(14.0);
                         Self::heading(ui, "Your Trakt watchlist", None, 0);
-                        egui::ScrollArea::horizontal().id_salt("watchlist").show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, arr(&watchlist), &lib, false)); });
+                        hscroll("watchlist").show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, arr(&watchlist), &lib, false)); });
                     }
-                    for (ty, title) in [("movie", "Top 10 Movies"), ("series", "Top 10 Series")] { // Cinemeta's popular list, as on the TV
+                    let mut top10_shown = [false; 2];
+                    for (ti, (ty, title)) in [("movie", "Top 10 Movies"), ("series", "Top 10 Series")].into_iter().enumerate() { // Cinemeta's popular list, as on the TV
                         let Some(Ok(cv)) = &cats else { continue };
                         let Some((i, c)) = arr(cv).iter().enumerate().find(|(_, c)| s(c, "id") == "top" && s(c, "type") == ty && s(c, "addonName").to_ascii_lowercase().contains("cinemeta")) else { continue };
                         let Some(Ok(metas)) = peek(&Some(self.row(ctx, c, i))) else { continue };
                         if arr(&metas).is_empty() { continue }
+                        top10_shown[ti] = true;
                         ui.add_space(14.0);
                         Self::heading(ui, title, None, 0);
-                        egui::ScrollArea::horizontal().id_salt(("top10", ty)).show(ui, |ui| { ui.horizontal(|ui| Self::top_ten(ui, &mut act, arr(&metas), &lib)); });
+                        hscroll(("top10", ty)).show(ui, |ui| { ui.horizontal(|ui| Self::top_ten(ui, &mut act, arr(&metas), &lib)); });
                     }
-                    for ty in ["movie", "series"] {
+                    for (ti, ty) in ["movie", "series"].into_iter().enumerate() {
                         let j = self.trend_rows.entry(ty.to_string()).or_insert_with(|| job(ctx, &self.st, "/api/trending", &[("type", ty)], None)).clone();
-                        ui.add_space(14.0);
                         match peek(&Some(j)) {
-                            Some(Ok(res)) if !arr(&res["items"]).is_empty() => {
+                            Some(Ok(res)) if !arr(&res["items"]).is_empty() && s(&res, "source") != "addon" => {
+                                ui.add_space(14.0);
                                 Self::heading(ui, if ty == "movie" { "Trending Movies This Week" } else { "Trending Series This Week" }, None, 0);
-                                egui::ScrollArea::horizontal().id_salt(("trend", ty)).show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, arr(&res["items"]), &lib, false)); });
+                                hscroll(("trend", ty)).show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, arr(&res["items"]), &lib, false)); });
                             }
-                            Some(_) => Self::msg(ui, &cats, |ui, cats| { // no TMDB key (or TMDB is down): fall back to the first addon catalogue of this type
+                            Some(_) if !top10_shown[ti] => Self::msg(ui, &cats, |ui, cats| { // no TMDB key (or TMDB is down): fall back only if Top 10 isn't already showing this catalogue
                                 if let Some((i, c)) = arr(cats).iter().enumerate().find(|(_, c)| s(c, "type") == ty) {
+                                    ui.add_space(14.0);
                                     Self::heading(ui, &catalog_label(c), Some(&mut act), i);
                                     let j = self.row(ctx, c, i);
                                     Self::msg(ui, &j.lock().unwrap().clone(), |ui, metas| {
-                                        egui::ScrollArea::horizontal().id_salt(i).show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, arr(metas), &lib, false)); });
+                                        hscroll(i).show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, arr(metas), &lib, false)); });
                                     });
                                 }
                             }),
-                            None => { ui.spinner(); }
+                            Some(_) => {}
+                            None => { ui.add_space(14.0); ui.spinner(); }
                         }
                     }
                     for rail in arr(&self.server_row("/api/rails")["rails"]).iter().filter(|r| !arr(&r["items"]).is_empty()) {
                         ui.add_space(14.0);
                         Self::heading(ui, &format!("New & popular on {}", s(rail, "name")), None, 0);
-                        egui::ScrollArea::horizontal().id_salt(("rail", s(rail, "name"))).show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, arr(&rail["items"]), &lib, false)); });
+                        hscroll(("rail", s(rail, "name"))).show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, arr(&rail["items"]), &lib, false)); });
                     }
                     ui.add_space(24.0);
                 }
@@ -2535,7 +2725,7 @@ impl eframe::App for App {
                     // Row 1: Mode switcher (Discover | Catalogues) + Type switcher / Catalogue picker + Service & Sort
                     ui.horizontal(|ui| {
                         // Discover | Catalogues segmented control
-                        egui::Frame::new().fill(pl().raise).corner_radius(20.0).inner_margin(3.0).show(ui, |ui| {
+                        egui::Frame::new().fill(glass(0.05)).corner_radius(20.0).inner_margin(3.0).show(ui, |ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             for (idx, label) in [(0usize, "Discover"), (1, "Catalogues")] {
                                 if pill(ui, label, self.browse_mode == idx, 14.0) && self.browse_mode != idx {
@@ -2548,7 +2738,7 @@ impl eframe::App for App {
                         if self.browse_mode == 0 {
                             ui.add_space(6.0);
                             // Movies | Series | (Anime) segmented control
-                            egui::Frame::new().fill(pl().raise).corner_radius(20.0).inner_margin(3.0).show(ui, |ui| {
+                            egui::Frame::new().fill(glass(0.05)).corner_radius(20.0).inner_margin(3.0).show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.x = 2.0;
                                 let mut types: Vec<(&str, &'static str)> = vec![("Movies", "movie"), ("Series", "series")];
                                 if anime_addon.is_some() { types.push(("Anime", "anime")) }
@@ -2605,7 +2795,14 @@ impl eframe::App for App {
                                     self.browse_sort.clone()
                                 } else if unfiltered { "trending".to_string() } else { "popular".to_string() };
                                 let sort_label = opts.iter().find(|(v, _)| *v == cur_sort.as_str()).map_or("Popular", |o| o.1);
-                                let svc_label = PROVIDERS.iter().find(|p| p.1 == self.browse_provider).map_or("All Services", |p| p.0);
+                                let cat_list = cats.as_ref().and_then(|r| r.as_ref().ok()).map_or(&[][..], arr);
+                                let avail_svcs = available_providers(cat_list);
+                                if !self.browse_provider.is_empty() && !avail_svcs.iter().any(|p| p.1 == self.browse_provider) {
+                                    self.browse_provider.clear();
+                                    self.browse_page = 1;
+                                    refetch = true;
+                                }
+                                let svc_label = avail_svcs.iter().find(|p| p.1 == self.browse_provider).map_or("All Services", |p| p.0);
 
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     egui::ComboBox::from_id_salt("browse_sort").selected_text(format!("Sort: {sort_label}")).width(155.0).show_ui(ui, |ui| {
@@ -2617,21 +2814,23 @@ impl eframe::App for App {
                                             }
                                         }
                                     });
-                                    egui::ComboBox::from_id_salt("browse_service").selected_text(svc_label).width(145.0).show_ui(ui, |ui| {
-                                        if ui.selectable_label(self.browse_provider.is_empty(), "All Services").clicked() && !self.browse_provider.is_empty() {
-                                            self.browse_provider.clear();
-                                            self.browse_page = 1;
-                                            refetch = true;
-                                        }
-                                        for (name, id, _, _, _) in PROVIDERS {
-                                            if ui.selectable_label(self.browse_provider == id, name).clicked() && self.browse_provider != id {
-                                                self.browse_provider = id.to_string();
-                                                if self.browse_sort == "trending" { self.browse_sort.clear() }
+                                    if !avail_svcs.is_empty() {
+                                        egui::ComboBox::from_id_salt("browse_service").selected_text(svc_label).width(145.0).show_ui(ui, |ui| {
+                                            if ui.selectable_label(self.browse_provider.is_empty(), "All Services").clicked() && !self.browse_provider.is_empty() {
+                                                self.browse_provider.clear();
                                                 self.browse_page = 1;
                                                 refetch = true;
                                             }
-                                        }
-                                    });
+                                            for (name, id, _, _, _) in &avail_svcs {
+                                                if ui.selectable_label(self.browse_provider == *id, *name).clicked() && self.browse_provider != *id {
+                                                    self.browse_provider = (*id).to_string();
+                                                    if self.browse_sort == "trending" { self.browse_sort.clear() }
+                                                    self.browse_page = 1;
+                                                    refetch = true;
+                                                }
+                                            }
+                                        });
+                                    }
                                 });
                             }
                         } else if let Some(Ok(cv)) = &cats {
@@ -2678,7 +2877,7 @@ impl eframe::App for App {
                         } else {
                             // Row 2: Horizontal genre pill strip
                             ui.add_space(10.0);
-                            egui::ScrollArea::horizontal().id_salt("browse_genres").show(ui, |ui| {
+                            hscroll("browse_genres").show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     if pill(ui, "All", self.browse_genre.is_empty(), 14.0) && !self.browse_genre.is_empty() {
                                         self.browse_genre.clear();
@@ -3108,7 +3307,8 @@ impl eframe::App for App {
                             let idx = a["idx"].as_u64().unwrap_or(0);
                             let off = a["off"] == true;
                             let mut grip = None; // only the header is draggable, so the links and switch below it keep their clicks
-                            let (drop_response, dropped) = ui.dnd_drop_zone::<u64, _>(egui::Frame::new().fill(pl().panel).stroke(Stroke::new(1.0, pl().line)).corner_radius(16.0).inner_margin(12.0), |ui| {
+                            let (card_fill, card_stroke) = if pl().light { (pl().panel, Stroke::new(1.0, pl().line)) } else { (Color32::from_white_alpha(9), Stroke::NONE) };
+                            let (drop_response, dropped) = ui.dnd_drop_zone::<u64, _>(egui::Frame::new().fill(card_fill).stroke(card_stroke).corner_radius(16.0).inner_margin(14.0), |ui| {
                                 ui.set_width(ui.available_width());
                                 if off { ui.set_opacity(0.55) }
                                 grip = Some(ui.dnd_drag_source(egui::Id::unique(("addon-order", idx)), idx, |ui| ui.horizontal(|ui| {
@@ -3138,11 +3338,8 @@ impl eframe::App for App {
                                     if ui.add(egui::Label::new(RichText::new("Uninstall").color(pl().weak).size(13.0).underline()).sense(Sense::click())).clicked() { remove = Some(idx) }
                                     if a["configurable"] == true && ui.add(egui::Label::new(RichText::new("Configure").color(pl().accent).size(13.0).underline()).sense(Sense::click())).clicked() { configure = Some(idx) }
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        let (r, resp) = ui.allocate_exact_size(vec2(44.0, 26.0), Sense::click());
-                                        ui.painter().rect_filled(r, 13.0, if off { pl().raise } else { pl().accent });
-                                        let x = if off { r.left() + 13.0 } else { r.right() - 13.0 };
-                                        ui.painter().circle_filled(egui::pos2(x, r.center().y), 10.0, if off { pl().weak } else { pl().on_accent });
-                                        if resp.on_hover_text(if off { "Off: click to turn on" } else { "On: click to turn off" }).clicked() { toggle = Some(idx) }
+                                        let mut on = !off;
+                                        if pill_toggle(ui, &mut on) { toggle = Some(idx) }
                                     });
                                 });
                             });
@@ -3194,32 +3391,26 @@ impl eframe::App for App {
                     }
                 }
                 View::Settings => {
-                    ui.add_space(12.0);
-                    let (fill, line) = if pl().light { (Color32::from_white_alpha(150), pl().line) } else { (Color32::from_white_alpha(14), Color32::from_white_alpha(44)) };
-                    let win = egui::Frame::new().fill(fill).stroke(Stroke::new(1.0, line)).corner_radius(26.0).shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(70) }).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.set_min_height(560.0);
-                        ui.horizontal_top(|ui| {
-                            ui.allocate_ui_with_layout(vec2(210.0, 540.0), egui::Layout::top_down(egui::Align::Min), |ui| { ui.add_space(14.0); egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 0)).show(ui, |ui| { ui.set_width(186.0); settings_sidebar(ui, &mut self.settings_tab) }); });
-                            ui.vertical(|ui| {
-                                let full = ui.available_width() - 28.0;
-                                let w = full.min(640.0);
-                                ui.add_space(24.0);
-                                ui.horizontal(|ui| {
-                                    ui.add_space(14.0 + (full - w) / 2.0);
-                                    ui.vertical(|ui| {
-                                        ui.set_width(w);
-                                        self.settings_pane(ui, ctx);
-                                        ui.add_space(24.0);
-                                    });
-                                });
-                            });
+                    ui.add_space(18.0);
+                    let avail = ui.available_width();
+                    let shell_w = avail.min(920.0);
+                    let side_pad = ((avail - shell_w) / 2.0).max(0.0);
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(side_pad);
+                        let nav_w = 210.0;
+                        let gap = 40.0;
+                        let pane_w = (shell_w - nav_w - gap).max(320.0);
+                        ui.allocate_ui_with_layout(vec2(nav_w, 420.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                            settings_sidebar(ui, &mut self.settings_tab);
+                        });
+                        ui.add_space(gap);
+                        ui.vertical(|ui| {
+                            ui.set_width(pane_w);
+                            ui.add_space(4.0);
+                            self.settings_pane(ui, ctx);
+                            ui.add_space(48.0);
                         });
                     });
-                    let r = win.response.rect;
-                    ui.painter().vline(r.left() + 210.0, r.y_range().shrink(1.0), Stroke::new(1.0, if pl().light { pl().line } else { Color32::from_white_alpha(24) })); // sidebar divider
-                    ui.painter().hline(r.x_range().shrink(26.0), r.top() + 1.0, Stroke::new(1.0, Color32::from_white_alpha(if pl().light { 0 } else { 80 }))); // top glass highlight
-                    ui.add_space(24.0);
                 }
                 View::Detail(typ, id, _) => {
                     let meta = peek(&self.page);

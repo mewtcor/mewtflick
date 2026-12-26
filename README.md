@@ -17,19 +17,25 @@ A fast, lightweight **standalone PC desktop media player** written in Rust (`egu
 ## Features
 
 - **Native & lightweight:** Built in Rust with `eframe`/`egui` (`glow`) and embedded `libmpv` — no Electron or browser engine overhead.
-- **Stremio-compatible addons:** Install community, official, or custom Stremio addons (Torrentio, Comet, MediaFusion, OpenSubtitles, Kitsu, etc.) with Real-Debrid, TorBox, AllDebrid, Premiumize, or direct streams.
+- **Stremio-compatible addons (ready out of the box):** **Cinemeta** and **Streaming Catalogs** are enabled by default with locally bundled streaming service logos — browse Netflix, Prime Video, Disney+, Apple TV+, Max, and more without even needing a TMDB key. Install additional community, official, or custom Stremio addons (Torrentio, Comet, MediaFusion, OpenSubtitles, Kitsu, etc.) anytime.
 - **Local Profiles & Parental Controls:** Create multiple viewer profiles with PBKDF2-hashed 4-digit PINs and **Adult / Teen / Kids** age tiers powered by TMDB certifications (prioritizing your configured region), with Parent PIN temporary unlocks and per-profile allow/block title overrides.
 - **Three built-in themes:**
-  - **Cinema** *(default)* — dark Midnight Obsidian with unobstructed full-bleed hero artwork, top-center floating search bar, and a compact expanding bottom navigation dock.
+  - **Cinema** *(default)* — dark Midnight Obsidian with unobstructed full-bleed hero artwork, borderless sections with subtle 4-state glass hover/selected/pressed feedback, top-center floating search bar, and a compact expanding bottom navigation dock.
   - **Boreal** — light Alpine Sky & Seafoam Emerald with a left sidebar and docked Quick Inspect panel.
   - **Harbor** — classic deep teal & amber top-bar layout.
 - **Rich `libmpv` playback:** Hardware-decoded playback, stream quality/codec badge & *"Ends at"* finish-time HUD, hover-to-preview seek bar with intro/recap/credits markers, subtitle language & delay controls, automatic English subtitles when a video has no English audio, TheIntroDB skip-intro / up-next auto-play, Trakt watch history & scrobbling, clickable genres, cast & directors, and My List.
 
 ## Streams & Real-Debrid
 
-I recommend getting a **Real-Debrid** API key — it gives the fastest, most reliable cached streams and has a quick one-field setup in **Settings → Accounts**.
+> [!IMPORTANT]
+> **Real-Debrid is strongly recommended.** Having a Real-Debrid API key is the single biggest upgrade for MewtFlick — it delivers instant, zero-buffering cached HTTPS streams (including 4K HDR), keeps your IP address private from torrent swarms, and has a quick one-field setup in **Settings → Accounts**.
+>
+> **I strongly suggest NOT using P2P torrent streaming.** Built-in P2P is **disabled by default** in Settings. Unlike Real-Debrid, P2P connects directly to BitTorrent peers and exposes your IP address (which can trigger ISP throttling or copyright notices unless you run a trusted VPN). If you still choose to use it, you can opt in under **Settings → Playback → Enable P2P torrent streaming**, strictly at your own discretion.
 
-That said, MewtFlick is **not locked to Real-Debrid**. If you can't (or prefer not to) use Real-Debrid, you can still use MewtFlick with regular direct-stream addons (or other debrid services like TorBox, AllDebrid, or Premiumize) by installing them under **Addons → Community / Official** or pasting a Stremio `manifest.json` URL. Because I personally use Real-Debrid, I don't maintain a list or guide for finding regular/free stream addons — just note that MewtFlick intentionally has **no built-in BitTorrent engine**, so an addon needs to return direct HTTP/HLS stream URLs (not raw P2P magnet/torrent links) to play.
+MewtFlick is **not locked to Real-Debrid**. Your options are:
+- **Real-Debrid (strongly recommended):** Add your API key in **Settings → Accounts** for fast, private, cached direct HTTPS playback.
+- **Other debrid or direct-stream addons:** Install addons configured with TorBox, AllDebrid, Premiumize, or direct HTTP/HLS streams under **Addons → Community / Official** or by pasting a Stremio `manifest.json` URL.
+- **Built-in native P2P torrent streaming (off by default, use at your own discretion):** Disabled out of the box. Users who want to stream `infoHash` torrent addons directly without a debrid service can manually turn on **Settings → Playback → Enable P2P torrent streaming** (powered by an embedded Rust `librqbit` engine; temporary cache files are cleaned up when playback stops). Use a VPN if you enable this.
 
 ## Keyboard & Mouse Shortcuts
 

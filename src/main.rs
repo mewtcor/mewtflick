@@ -6,6 +6,7 @@ mod pin;
 mod player;
 #[allow(dead_code)] // the desktop app only uses the language table
 mod subs;
+mod torrent;
 mod ui;
 
 /// Data directory for standalone desktop runs: stays in cwd if `--portable` is passed or `config.json` already exists there,
@@ -30,6 +31,7 @@ fn main() {
     }
     let st = core::init();
     ui::run(st);
+    torrent::stop_active();
 }
 
 #[cfg(test)]

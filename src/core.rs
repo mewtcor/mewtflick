@@ -368,11 +368,152 @@ fn trending_metas(typ: &str, results: &Value, imdb: impl Fn(u64) -> Option<Strin
         Some(json!({"id":id, "type":typ, "name":f["name"], "poster":f["poster"], "background":f["background"], "releaseInfo":f["releaseInfo"]}))
     }).collect()
 }
+fn provider_meta(id: &str) -> Option<(&'static str, &'static [&'static str], &'static [&'static str])> {
+    Some(match id {
+        "8" => ("Netflix", &["nfx", "netflix"], &["netflix"]),
+        "9" => ("Prime Video", &["amp", "prv", "prime", "amazon"], &["prime video", "amazon prime", "prime"]),
+        "350" => ("Apple TV+", &["atp", "atv", "apple"], &["apple tv", "apple"]),
+        "337" => ("Disney+", &["dnp", "dsnp", "disney"], &["disney+", "disney plus", "disney"]),
+        "15" => ("Hulu", &["hlu", "hulu"], &["hulu"]),
+        "1899" => ("Max", &["hbm", "max", "hbo"], &["hbo max", "max"]),
+        "531" => ("Paramount+", &["pmp", "paramount"], &["paramount+", "paramount plus", "paramount"]),
+        "386" => ("Peacock", &["pcp", "pck", "peacock"], &["peacock"]),
+        "283" => ("Crunchyroll", &["cru", "cr", "crunchyroll"], &["crunchyroll"]),
+        "73" => ("Tubi", &["tub", "tubi"], &["tubi"]),
+        "99" => ("Shudder", &["shd", "shudder"], &["shudder"]),
+        "11" => ("Mubi", &["mbi", "mubi"], &["mubi"]),
+        "430" => ("HIDIVE", &["hdv", "hidive"], &["hidive"]),
+        _ => return None,
+    })
+}
+fn genre_name_from_tmdb(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "28" | "10759" => "Action",
+        "12" => "Adventure",
+        "16" => "Animation",
+        "35" => "Comedy",
+        "80" => "Crime",
+        "99" => "Documentary",
+        "18" => "Drama",
+        "14" => "Fantasy",
+        "27" => "Horror",
+        "9648" => "Mystery",
+        "10749" => "Romance",
+        "878" | "10765" => "Sci-Fi",
+        "53" => "Thriller",
+        _ => return None,
+    })
+}
+pub fn catalog_matches_provider(c: &Value, provider: &str) -> bool {
+    let Some((_, ids, names)) = provider_meta(provider) else { return false };
+    let cid = c["id"].as_str().unwrap_or("").to_ascii_lowercase();
+    if cid.split(['.', '_', '-', ':', '/']).any(|tok| ids.contains(&tok)) { return true }
+    let cname = c["name"].as_str().unwrap_or("").to_ascii_lowercase();
+    names.iter().any(|&pat| {
+        if pat == "max" { cname == "max" || cname.split_whitespace().any(|w| w == "max") }
+        else { cname.contains(pat) }
+    })
+}
+fn catalog_genre_option(c: &Value, want: &str) -> Option<String> {
+    let wl = want.to_ascii_lowercase();
+    let opts = c["extra"].as_array().into_iter().flatten()
+        .find(|e| e["name"] == "genre")
+        .and_then(|e| e["options"].as_array())?;
+    opts.iter().filter_map(Value::as_str).find(|o| {
+        let ol = o.to_ascii_lowercase();
+        ol == wl || (wl == "sci-fi" && (ol == "science fiction" || ol == "sci-fi & fantasy")) || (wl == "action" && ol == "action & adventure")
+    }).map(String::from)
+}
+fn trending_from_addons(st: &Shared, typ: &str, genre: &str, provider: &str, sort: &str, page: u32) -> Result<Value, String> {
+    let page = page.clamp(1, 333);
+    let picked: Option<(String, usize, String, bool, Option<String>)> = {
+        let s = st.lock().unwrap();
+        let enabled: Vec<&Addon> = s.addons.iter().filter(|a| !is_off(&s.config, &a.url)).collect();
+        let mut found = None;
+        if !provider.is_empty() {
+            for a in &enabled {
+                if let Some(c) = a.manifest["catalogs"].as_array().into_iter().flatten()
+                    .find(|c| c["type"] == typ && !needs_extra(c) && catalog_matches_provider(c, provider))
+                {
+                    let gopt = genre_name_from_tmdb(genre).and_then(|gn| catalog_genre_option(c, gn));
+                    found = Some((a.base.clone(), a.idx, c["id"].as_str().unwrap_or("").to_string(), has_extra(c, "skip"), gopt));
+                    break;
+                }
+            }
+        } else {
+            // Prefer Cinemeta's "top" catalogue, then any enabled catalogue for `typ`
+            let mut candidates: Vec<(&Addon, &Value)> = Vec::new();
+            for a in &enabled {
+                for c in a.manifest["catalogs"].as_array().into_iter().flatten() {
+                    if c["type"] == typ && !needs_extra(c) { candidates.push((a, c)); }
+                }
+            }
+            candidates.sort_by_key(|(a, c)| {
+                let is_cine = a.manifest["name"].as_str().unwrap_or("").to_ascii_lowercase().contains("cinemeta");
+                let is_top = c["id"] == "top";
+                (!(is_cine && is_top), !is_top)
+            });
+            if let Some((a, c)) = candidates.first() {
+                let gopt = genre_name_from_tmdb(genre).and_then(|gn| catalog_genre_option(c, gn));
+                found = Some((a.base.clone(), a.idx, c["id"].as_str().unwrap_or("").to_string(), has_extra(c, "skip"), gopt));
+            }
+        }
+        found
+    };
+    let Some((base, idx, cid, can_skip, genre_opt)) = picked else {
+        if !provider.is_empty() {
+            let name = provider_meta(provider).map_or("this service", |p| p.0);
+            let kind = if typ == "series" { "series" } else { "movie" };
+            return Err(format!("No installed addon has a {name} {kind} catalogue. Enable it in Streaming Catalogs (Addons) or add a TMDB key in Settings."));
+        }
+        return Err("No catalogue addon found. Install Cinemeta / Streaming Catalogs in Addons or add a TMDB key in Settings.".into());
+    };
+    let mut extras = Vec::new();
+    if let Some(ref gval) = genre_opt { extras.push(format!("genre={}", enc(gval))); }
+    let skip = (page.saturating_sub(1) as usize) * TRENDING_PAGE;
+    if can_skip && skip > 0 { extras.push(format!("skip={skip}")); }
+    let extra_seg = if extras.is_empty() { String::new() } else { format!("/{}", extras.join("&")) };
+    let url = format!("{base}/catalog/{}/{}{extra_seg}.json", enc(typ), enc(&cid));
+    let res = get_json(&url)?;
+    let mut items: Vec<Value> = res["metas"].as_array().cloned().unwrap_or_default().into_iter().map(|mut m| {
+        m["sourceAddon"] = json!(idx);
+        m
+    }).collect();
+    if !genre.is_empty() && genre_opt.is_none() {
+        if let Some(gn) = genre_name_from_tmdb(genre) {
+            let gl = gn.to_ascii_lowercase();
+            items.retain(|m| m["genres"].as_array().is_some_and(|gs| gs.iter().filter_map(Value::as_str).any(|g| {
+                let x = g.to_ascii_lowercase();
+                x == gl || (gl == "sci-fi" && x.contains("sci")) || (gl == "action" && x.contains("action"))
+            })));
+        }
+    }
+    match sort {
+        "newest" => items.sort_by(|a, b| b["releaseInfo"].as_str().unwrap_or("").cmp(a["releaseInfo"].as_str().unwrap_or(""))),
+        "oldest" => items.sort_by(|a, b| a["releaseInfo"].as_str().unwrap_or("9999").cmp(b["releaseInfo"].as_str().unwrap_or("9999"))),
+        "rating" => items.sort_by(|a, b| {
+            let ra = a["imdbRating"].as_str().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+            let rb = b["imdbRating"].as_str().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+            rb.partial_cmp(&ra).unwrap_or(std::cmp::Ordering::Equal)
+        }),
+        _ => {}
+    }
+    let pages = if can_skip {
+        if items.len() >= TRENDING_PAGE { page + 1 } else { page }
+    } else {
+        let total = items.len();
+        let total_pages = (total.div_ceil(TRENDING_PAGE)).max(1) as u32;
+        items = items.into_iter().skip(skip).take(TRENDING_PAGE).collect();
+        total_pages
+    };
+    let used = if sort.is_empty() { "popular" } else { sort };
+    Ok(json!({ "items": items, "page": page, "pages": pages, "sort": used, "source": "addon" }))
+}
 fn trending(st: &Shared, typ: &str, genre: &str, provider: &str, sort: &str, page: u32, remember: bool) -> Result<Value, String> {
     let (key, region) = { let s = st.lock().unwrap();
         (s.config["tmdbApiKey"].as_str().unwrap_or("").to_owned(), s.config["region"].as_str().unwrap_or("US").to_ascii_uppercase())
     };
-    if key.is_empty() { return Err("Add your TMDB key in Settings".into()) }
+    if key.is_empty() { return trending_from_addons(st, typ, genre, provider, sort, page) }
     // Collection pages remember the last chosen sort in config ("collectionSort"); a stored sort that does not fit this list falls back to the default.
     let (unfiltered, kind) = (genre.is_empty() && provider.is_empty(), if typ == "movie" { "movie" } else { "tv" });
     let stored = st.lock().unwrap().config["collectionSort"].as_str().unwrap_or("").to_string();
@@ -797,6 +938,15 @@ pub fn api(st: &Shared, path: &str, q: &HashMap<String, String>, body: Option<Va
             if let Some(on) = body.as_ref().and_then(|b| b["on"].as_bool()) { s.config["autoNext"] = json!(on); write_json(CONFIG, &s.config) }
             json!({ "on": auto_next_on(&s.config) })
         }
+        "/api/settings/p2p" => { // native librqbit P2P BitTorrent streaming (opt-in; off by default)
+            let mut s = st.lock().unwrap();
+            if let Some(on) = body.as_ref().and_then(|b| b["on"].as_bool()) {
+                s.config["p2pEnabled"] = json!(on);
+                write_json(CONFIG, &s.config);
+                if !on { crate::torrent::stop_active_async(); }
+            }
+            json!({ "on": p2p_on(&s.config) })
+        }
         "/api/recent" => { // recent searches, per viewer profile: {"add": text} or {"clear": true}
             let mut s = st.lock().unwrap();
             let profile = s.profile.clone();
@@ -1088,8 +1238,18 @@ pub fn api(st: &Shared, path: &str, q: &HashMap<String, String>, body: Option<Va
 // ---- player: mpv with its JSON IPC pipe (a Windows named pipe opens like a file), which also reports the position for the library
 fn play(st: &Shared, b: Value) -> Result<Value, String> {
     let s = &b["stream"];
-    let url = s["url"].as_str().filter(|u| !u.is_empty())
-        .ok_or("This stream has no direct video link. Use a debrid or direct-stream addon.")?.to_string();
+    let url = if let Some(u) = s["url"].as_str().filter(|u| !u.is_empty()) {
+        u.to_string()
+    } else if let Some(hash) = s["infoHash"].as_str().filter(|h| !h.is_empty()) {
+        if !p2p_enabled(st) {
+            return Err("P2P torrent streaming is off. Enable it in Settings → Playback or use a debrid addon.".into());
+        }
+        let file_idx = s["fileIdx"].as_u64().map(|n| n as usize);
+        let sources: Vec<String> = s["sources"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+        crate::torrent::stream_url(hash, file_idx, &sources)?
+    } else {
+        return Err("This stream has no direct video link. Use a debrid or direct-stream addon.".into());
+    };
     let id = b["id"].as_str().ok_or("no id")?.to_string();
     let video = b["videoId"].as_str().unwrap_or(&id).to_string();
     let name = b["name"].as_str().unwrap_or("").to_string();
@@ -1168,6 +1328,8 @@ pub fn save_progress(st: &Shared, id: &str, video: &str, time: f64, dur: f64) {
 fn sub_lang(config: &Value) -> String { config["subtitleLanguage"].as_str().unwrap_or("eng").to_string() }
 fn auto_next_on(config: &Value) -> bool { config["autoNext"] != false }
 pub fn auto_next(st: &Shared) -> bool { auto_next_on(&st.lock().unwrap().config) }
+fn p2p_on(config: &Value) -> bool { config["p2pEnabled"] == true }
+pub fn p2p_enabled(st: &Shared) -> bool { p2p_on(&st.lock().unwrap().config) }
 
 pub fn scrobble(_st: &Shared, _typ: &str, _video: &str, _act: &'static str, _time: f64, _dur: f64) {}
 
@@ -1463,8 +1625,13 @@ fn profiles_api(st: &Shared, body: Option<&Value>) -> Result<Value, String> {
 
 fn rand_u32() -> u32 { let mut b = [0u8; 4]; let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b); u32::from_le_bytes(b) }
 
+const DEFAULT_ADDONS: [&str; 2] = [
+    "https://v3-cinemeta.strem.io/manifest.json",
+    "https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/manifest.json",
+];
+
 pub fn init() -> Shared {
-    let config = read_json(CONFIG, json!({ "mpv": "C:/Program Files/MPV Player/mpv.exe", "addons": ["https://v3-cinemeta.strem.io/manifest.json"] }));
+    let config = read_json(CONFIG, json!({ "mpv": "C:/Program Files/MPV Player/mpv.exe", "addons": DEFAULT_ADDONS }));
     if !std::path::Path::new(CONFIG).exists() { write_json(CONFIG, &config) }
     let library = read_json(LIBRARY, Value::Object(Map::new()));
     let profiles = LocalProfile::list(&read_json(PROFILES, Value::Null));
@@ -1960,5 +2127,19 @@ mod tmdb_tests {
         assert_eq!(mixed[0]["title"], "Direct");
         assert_eq!(mixed[1]["name"], "Netflix");
         assert_eq!(mixed[2]["title"], "P2P");
+    }
+
+    #[test]
+    fn provider_catalog_matching_supports_streaming_catalogs_without_tmdb() {
+        assert!(catalog_matches_provider(&json!({"id": "nfx", "name": "Netflix"}), "8"));
+        assert!(catalog_matches_provider(&json!({"id": "streaming.nfx", "name": "Top"}), "8"));
+        assert!(catalog_matches_provider(&json!({"id": "amp", "name": "Prime Video"}), "9"));
+        assert!(catalog_matches_provider(&json!({"id": "dnp", "name": "Disney+"}), "337"));
+        assert!(catalog_matches_provider(&json!({"id": "hbm", "name": "Max"}), "1899"));
+        assert!(!catalog_matches_provider(&json!({"id": "top", "name": "IMAX Specials"}), "1899"));
+        assert!(!catalog_matches_provider(&json!({"id": "top", "name": "Popular"}), "8"));
+        let cine = json!({"extra": [{"name": "genre", "options": ["Action", "Science Fiction", "Comedy"]}]});
+        assert_eq!(catalog_genre_option(&cine, "Sci-Fi").as_deref(), Some("Science Fiction"));
+        assert_eq!(catalog_genre_option(&cine, "Action").as_deref(), Some("Action"));
     }
 }

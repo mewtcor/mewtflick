@@ -19,6 +19,9 @@ ureq = "3.4.2"
 libloading = "0.8"
 regex = "1"
 ring = "0.17"
+librqbit = { version = "9", default-features = false, features = ["http-api", "rust-tls", "tracing-subscriber-utils"] }
+librqbit-dualstack-sockets = "0.7"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_OpenGL", "Win32_System_LibraryLoader", "Win32_System_DataExchange", "Win32_System_Memory"] }
