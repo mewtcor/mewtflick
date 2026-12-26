@@ -396,6 +396,8 @@ fn genre_name_from_tmdb(id: &str) -> Option<&'static str> {
         "99" => "Documentary",
         "18" => "Drama",
         "14" => "Fantasy",
+        "10751" => "Family",
+        "10762" => "Kids",
         "27" => "Horror",
         "9648" => "Mystery",
         "10749" => "Romance",
@@ -509,21 +511,44 @@ fn trending_from_addons(st: &Shared, typ: &str, genre: &str, provider: &str, sor
     let used = if sort.is_empty() { "popular" } else { sort };
     Ok(json!({ "items": items, "page": page, "pages": pages, "sort": used, "source": "addon" }))
 }
+fn tier_trending_path(typ: &str, genre: &str, provider: &str, region: &str, sort: &str, today: &str, tier: &str) -> Option<String> {
+    if tier != "kids" && tier != "teen" {
+        return trending_path(typ, genre, provider, region, sort, today);
+    }
+    let discover_sort = if sort.is_empty() || sort == "trending" { "popular" } else { sort };
+    let mut p = trending_path(typ, genre, provider, region, discover_sort, today)?;
+    if tier == "kids" {
+        if typ == "movie" {
+            p += "&certification_country=US&certification.lte=PG&without_genres=27,53,80";
+            if genre.is_empty() { p += "&with_genres=10751|16"; }
+        } else {
+            p += "&without_genres=80,10768";
+            if genre.is_empty() { p += "&with_genres=10762|16|10751"; }
+        }
+    } else if tier == "teen" && typ == "movie" {
+        p += "&certification_country=US&certification.lte=PG-13";
+    }
+    Some(p)
+}
 fn trending(st: &Shared, typ: &str, genre: &str, provider: &str, sort: &str, page: u32, remember: bool) -> Result<Value, String> {
+    let tier = active_tier();
     let (key, region) = { let s = st.lock().unwrap();
         (s.config["tmdbApiKey"].as_str().unwrap_or("").to_owned(), s.config["region"].as_str().unwrap_or("US").to_ascii_uppercase())
     };
-    if key.is_empty() { return trending_from_addons(st, typ, genre, provider, sort, page) }
+    if key.is_empty() {
+        let g = if genre.is_empty() && provider.is_empty() && tier == "kids" { "16" } else { genre };
+        return trending_from_addons(st, typ, g, provider, sort, page);
+    }
     // Collection pages remember the last chosen sort in config ("collectionSort"); a stored sort that does not fit this list falls back to the default.
     let (unfiltered, kind) = (genre.is_empty() && provider.is_empty(), if typ == "movie" { "movie" } else { "tv" });
     let stored = st.lock().unwrap().config["collectionSort"].as_str().unwrap_or("").to_string();
     let want = if remember && sort.is_empty() && norm_sort(&stored, unfiltered, kind).is_some() { stored.clone() } else { sort.to_string() };
     let used = norm_sort(&want, unfiltered, kind).ok_or("Bad trending request")?;
     if remember && !sort.is_empty() && stored != sort { let mut s = st.lock().unwrap(); s.config["collectionSort"] = json!(sort); write_json(CONFIG, &s.config); }
-    let path = trending_path(typ, genre, provider, &region, &want, &ymd(now_ms() / 1000)).ok_or("Bad trending request")?;
+    let path = tier_trending_path(typ, genre, provider, &region, &want, &ymd(now_ms() / 1000), &tier).ok_or("Bad trending request")?;
     let get = |p: &str| get_json(&format!("https://api.themoviedb.org/3/{p}&api_key={key}"));
     let page = page.clamp(1, 333);
-    let shown_key = format!("{typ}|{genre}|{provider}|{region}|{used}");
+    let shown_key = format!("{tier}|{typ}|{genre}|{provider}|{region}|{used}");
     if let Some(hit) = st.lock().unwrap().shown.get(&shown_key).and_then(|p| p.get(&page)) { return Ok(hit.clone()) }
     let (range, skip) = tmdb_pages(page);
     let mut lists = par(range.collect::<Vec<u32>>(), |n| (n, get(&format!("{path}&page={n}"))));
@@ -2206,5 +2231,21 @@ mod tmdb_tests {
         let cine = json!({"extra": [{"name": "genre", "options": ["Action", "Science Fiction", "Comedy"]}]});
         assert_eq!(catalog_genre_option(&cine, "Sci-Fi").as_deref(), Some("Science Fiction"));
         assert_eq!(catalog_genre_option(&cine, "Action").as_deref(), Some("Action"));
+    }
+
+    #[test]
+    fn tier_trending_path_pre_filters_kids_and_teen_discover() {
+        let km = tier_trending_path("movie", "", "", "NZ", "", "2026-12-27", "kids").unwrap();
+        assert!(km.starts_with("discover/movie?sort_by=popularity.desc"));
+        assert!(km.contains("certification.lte=PG"));
+        assert!(km.contains("with_genres=10751|16"));
+        assert!(km.contains("without_genres=27,53,80"));
+        let ks = tier_trending_path("series", "", "", "NZ", "", "2026-12-27", "kids").unwrap();
+        assert!(ks.starts_with("discover/tv?sort_by=popularity.desc"));
+        assert!(ks.contains("with_genres=10762|16|10751"));
+        let tm = tier_trending_path("movie", "", "", "NZ", "", "2026-12-27", "teen").unwrap();
+        assert!(tm.contains("certification.lte=PG-13"));
+        let am = tier_trending_path("movie", "", "", "NZ", "", "2026-12-27", "adult").unwrap();
+        assert!(am.starts_with("trending/movie/week"));
     }
 }

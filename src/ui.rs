@@ -2601,10 +2601,11 @@ impl eframe::App for App {
                 View::Profiles => self.who(ui, ctx),
                 View::Home => {
                     let cont: Vec<Value> = arr(&lib).iter().filter(|i| !s(i, "lastVideo").is_empty() && i["progress"][s(i, "lastVideo")]["watched"] != true).cloned().collect();
+                    let tier = match s(&self.me(), "ageTier") { "kids" => "kids", "teen" | "preteen" => "teen", _ => "adult" };
                     ui.add_space(6.0);
                     let cats = peek(&self.catalogs);
-                    if let Some(Ok(c)) = &cats {
-                        let featured = if let Some(mix) = &self.feature_mix { mix.clone() } else {
+                    let mut featured = if let Some(Ok(c)) = &cats {
+                        if let Some(mix) = &self.feature_mix { mix.clone() } else {
                             let mut ready = Vec::new();
                             let mut pending = false;
                             for (i, catalog) in arr(c).iter().enumerate().filter(|(_, c)| s(c, "type") == "movie") {
@@ -2617,7 +2618,16 @@ impl eframe::App for App {
                             let mix = banner_mix(&ready, &self.feature_random);
                             if !pending { self.feature_mix = Some(mix.clone()) }
                             mix
-                        };
+                        }
+                    } else { Vec::new() };
+                    // On Kids/Teen profiles, adult Cinemeta catalogues can filter down to empty — seed Hero from the tier's movie row.
+                    if featured.is_empty() && tier != "adult" {
+                        let hero_key = if tier == "kids" { "kids_movies" } else { "teen_movies" };
+                        if let Some(Ok(res)) = peek(&self.trend_rows.get(hero_key).cloned()) {
+                            featured = arr(&res["items"]).iter().take(5).cloned().collect();
+                        }
+                    }
+                    if !featured.is_empty() {
                         self.featured = self.featured.min(featured.len().saturating_sub(1));
                         if let Some(m) = featured.get(self.featured) {
                             if self.hero.as_ref().is_none_or(|h| h.0 != s(m, "id")) {
@@ -2663,37 +2673,88 @@ impl eframe::App for App {
                         Self::heading(ui, "Your Trakt watchlist", None, 0);
                         hscroll("watchlist").show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, arr(&watchlist), &lib, false)); });
                     }
-                    let mut top10_shown = [false; 2];
-                    for (ti, (ty, title)) in [("movie", "Top 10 Movies"), ("series", "Top 10 Series")].into_iter().enumerate() { // Cinemeta's popular list, as on the TV
-                        let Some(Ok(cv)) = &cats else { continue };
-                        let Some((i, c)) = arr(cv).iter().enumerate().find(|(_, c)| s(c, "id") == "top" && s(c, "type") == ty && s(c, "addonName").to_ascii_lowercase().contains("cinemeta")) else { continue };
-                        let Some(Ok(metas)) = peek(&Some(self.row(ctx, c, i))) else { continue };
-                        if arr(&metas).is_empty() { continue }
-                        top10_shown[ti] = true;
-                        ui.add_space(14.0);
-                        Self::heading(ui, title, None, 0);
-                        hscroll(("top10", ty)).show(ui, |ui| { ui.horizontal(|ui| Self::top_ten(ui, &mut act, arr(&metas), &lib)); });
-                    }
-                    for (ti, ty) in ["movie", "series"].into_iter().enumerate() {
-                        let j = self.trend_rows.entry(ty.to_string()).or_insert_with(|| job(ctx, &self.st, "/api/trending", &[("type", ty)], None)).clone();
-                        match peek(&Some(j)) {
-                            Some(Ok(res)) if !arr(&res["items"]).is_empty() && s(&res, "source") != "addon" => {
-                                ui.add_space(14.0);
-                                Self::heading(ui, if ty == "movie" { "Trending Movies This Week" } else { "Trending Series This Week" }, None, 0);
-                                hscroll(("trend", ty)).show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, arr(&res["items"]), &lib, false)); });
-                            }
-                            Some(_) if !top10_shown[ti] => Self::msg(ui, &cats, |ui, cats| { // no TMDB key (or TMDB is down): fall back only if Top 10 isn't already showing this catalogue
-                                if let Some((i, c)) = arr(cats).iter().enumerate().find(|(_, c)| s(c, "type") == ty) {
+                    if tier == "kids" || tier == "teen" {
+                        let defs: &[(&str, &str, &str, &str, &str)] = if tier == "kids" {
+                            &[
+                                ("kids_movies", "Top Kids Movies", "movie", "10751", ""),
+                                ("kids_series", "Kids & Animated Series", "series", "16", ""),
+                                ("kids_anim", "Animated Movies", "movie", "16", ""),
+                                ("kids_disney", "On Disney+", "movie", "", "337"),
+                            ]
+                        } else {
+                            &[
+                                ("teen_movies", "Top Teen Movies", "movie", "", ""),
+                                ("teen_series", "Top Teen Series", "series", "", ""),
+                                ("teen_action", "Action & Adventure", "movie", "28", ""),
+                                ("teen_scifi", "Sci-Fi & Fantasy", "series", "10765", ""),
+                            ]
+                        };
+                        let mut any_shown = false;
+                        let mut any_pending = false;
+                        for (idx, (key, title, ty, genre, prov)) in defs.iter().enumerate() {
+                            let j = self.trend_rows.entry((*key).to_string()).or_insert_with(|| {
+                                job(ctx, &self.st, "/api/trending", &[("type", ty), ("genre", genre), ("provider", prov)], None)
+                            }).clone();
+                            match peek(&Some(j)) {
+                                Some(Ok(res)) if !arr(&res["items"]).is_empty() => {
+                                    any_shown = true;
                                     ui.add_space(14.0);
-                                    Self::heading(ui, &catalog_label(c), Some(&mut act), i);
-                                    let j = self.row(ctx, c, i);
-                                    Self::msg(ui, &j.lock().unwrap().clone(), |ui, metas| {
-                                        hscroll(i).show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, arr(metas), &lib, false)); });
+                                    Self::heading(ui, title, None, 0);
+                                    hscroll(("tier_row", *key)).show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            if idx < 2 { Self::top_ten(ui, &mut act, arr(&res["items"]), &lib) }
+                                            else { Self::cards(ui, &mut act, arr(&res["items"]), &lib, false) }
+                                        });
                                     });
                                 }
-                            }),
-                            Some(_) => {}
-                            None => { ui.add_space(14.0); ui.spinner(); }
+                                Some(_) => {}
+                                None => { any_pending = true; }
+                            }
+                        }
+                        if any_pending && !any_shown {
+                            ui.add_space(20.0);
+                            ui.spinner();
+                        } else if !any_pending && !any_shown {
+                            ui.add_space(24.0);
+                            egui::Frame::new().fill(Color32::from_white_alpha(9)).corner_radius(16.0).inner_margin(18.0).show(ui, |ui| {
+                                ui.label(bold("Add a TMDB API key to enable Kids & Teen catalogues").size(15.0));
+                                ui.add_space(4.0);
+                                ui.label(RichText::new("Kids and Teen profiles verify official age ratings through TMDB and hide unrated titles for safety. Switch to Admin → Settings → Accounts and add a free TMDB v3 API key.").color(pl().weak).size(13.0));
+                            });
+                        }
+                    } else {
+                        let mut top10_shown = [false; 2];
+                        for (ti, (ty, title)) in [("movie", "Top 10 Movies"), ("series", "Top 10 Series")].into_iter().enumerate() { // Cinemeta's popular list, as on the TV
+                            let Some(Ok(cv)) = &cats else { continue };
+                            let Some((i, c)) = arr(cv).iter().enumerate().find(|(_, c)| s(c, "id") == "top" && s(c, "type") == ty && s(c, "addonName").to_ascii_lowercase().contains("cinemeta")) else { continue };
+                            let Some(Ok(metas)) = peek(&Some(self.row(ctx, c, i))) else { continue };
+                            if arr(&metas).is_empty() { continue }
+                            top10_shown[ti] = true;
+                            ui.add_space(14.0);
+                            Self::heading(ui, title, None, 0);
+                            hscroll(("top10", ty)).show(ui, |ui| { ui.horizontal(|ui| Self::top_ten(ui, &mut act, arr(&metas), &lib)); });
+                        }
+                        for (ti, ty) in ["movie", "series"].into_iter().enumerate() {
+                            let j = self.trend_rows.entry(ty.to_string()).or_insert_with(|| job(ctx, &self.st, "/api/trending", &[("type", ty)], None)).clone();
+                            match peek(&Some(j)) {
+                                Some(Ok(res)) if !arr(&res["items"]).is_empty() && s(&res, "source") != "addon" => {
+                                    ui.add_space(14.0);
+                                    Self::heading(ui, if ty == "movie" { "Trending Movies This Week" } else { "Trending Series This Week" }, None, 0);
+                                    hscroll(("trend", ty)).show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, arr(&res["items"]), &lib, false)); });
+                                }
+                                Some(_) if !top10_shown[ti] => Self::msg(ui, &cats, |ui, cats| { // no TMDB key (or TMDB is down): fall back only if Top 10 isn't already showing this catalogue
+                                    if let Some((i, c)) = arr(cats).iter().enumerate().find(|(_, c)| s(c, "type") == ty) {
+                                        ui.add_space(14.0);
+                                        Self::heading(ui, &catalog_label(c), Some(&mut act), i);
+                                        let j = self.row(ctx, c, i);
+                                        Self::msg(ui, &j.lock().unwrap().clone(), |ui, metas| {
+                                            hscroll(i).show(ui, |ui| { ui.horizontal(|ui| Self::cards(ui, &mut act, arr(metas), &lib, false)); });
+                                        });
+                                    }
+                                }),
+                                Some(_) => {}
+                                None => { ui.add_space(14.0); ui.spinner(); }
+                            }
                         }
                     }
                     for rail in arr(&self.server_row("/api/rails")["rails"]).iter().filter(|r| !arr(&r["items"]).is_empty()) {
