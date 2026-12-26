@@ -1,6 +1,6 @@
 [package]
 name = "mewtflick"
-version = "0.1.0"
+version = "0.1.3"
 edition = "2024"
 description = "Fast, native Rust desktop media player for Stremio-compatible addons with local profiles, PINs, and Kids/Teen/Adult parental controls."
 license = "MIT"

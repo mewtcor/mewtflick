@@ -682,6 +682,10 @@ fn has_extra(c: &Value, name: &str) -> bool {
 }
 fn can_search(c: &Value) -> bool { has_extra(c, "search") }
 
+fn is_http_url(v: &Value) -> bool {
+    v.as_str().is_some_and(|u| u.starts_with("https://") || u.starts_with("http://"))
+}
+
 /// Collects stream/subtitle rows from parallel addon replies. For streams, if no addon succeeded (either none were loaded
 /// while configured addons are still missing, or every queried addon errored), returns Err so clients show a real error
 /// with Retry instead of "No playable sources".
@@ -697,7 +701,12 @@ fn collect_resource_results(name: &str, key: &str, results: Vec<(Result<Value, S
             Ok(val) => {
                 ok_count += 1;
                 for mut s in val[key].as_array().cloned().unwrap_or_default() {
-                    if key == "streams" && s["url"].is_null() { continue } // Real-Debrid only: torrent-only and external links are dropped
+                    if key == "streams" {
+                        let has_url = s["url"].as_str().is_some_and(|u| !u.is_empty());
+                        let has_ext = is_http_url(&s["externalUrl"]);
+                        let has_hash = s["infoHash"].as_str().is_some_and(|h| !h.is_empty());
+                        if !has_url && !has_ext && !has_hash { continue }
+                    }
                     s["addonName"] = addon_name.clone();
                     out.push(s);
                 }
@@ -1079,8 +1088,8 @@ pub fn api(st: &Shared, path: &str, q: &HashMap<String, String>, body: Option<Va
 // ---- player: mpv with its JSON IPC pipe (a Windows named pipe opens like a file), which also reports the position for the library
 fn play(st: &Shared, b: Value) -> Result<Value, String> {
     let s = &b["stream"];
-    let url = s["url"].as_str().or_else(|| s["externalUrl"].as_str())
-        .ok_or("This stream has no direct link (torrent only). Use a debrid-enabled addon URL.")?.to_string();
+    let url = s["url"].as_str().filter(|u| !u.is_empty())
+        .ok_or("This stream has no direct video link. Use a debrid or direct-stream addon.")?.to_string();
     let id = b["id"].as_str().ok_or("no id")?.to_string();
     let video = b["videoId"].as_str().unwrap_or(&id).to_string();
     let name = b["name"].as_str().unwrap_or("").to_string();
@@ -1939,5 +1948,17 @@ mod tmdb_tests {
         // Subtitles errors still stay non-fatal
         let subs = collect_resource_results("subtitles", "subtitles", vec![(Err("HTTP 500".into()), json!("Subs"))], 0, "movie", "tt0099785").unwrap();
         assert!(subs.is_empty());
+        // Direct URLs, safe http/https externalUrls (e.g. WatchHub), and infoHash entries are kept; unsafe/empty entries are dropped
+        let mixed = collect_resource_results("stream", "streams", vec![(Ok(json!({"streams": [
+            {"url": "https://cdn.example/video.mp4", "title": "Direct"},
+            {"externalUrl": "https://www.netflix.com/title/123", "name": "Netflix"},
+            {"externalUrl": "javascript:alert(1)", "name": "Bad"},
+            {"infoHash": "0123456789abcdef0123456789abcdef01234567", "title": "P2P"},
+            {"title": "Empty"}
+        ]})), json!("Mixed"))], 0, "movie", "tt0099785").unwrap();
+        assert_eq!(mixed.len(), 3);
+        assert_eq!(mixed[0]["title"], "Direct");
+        assert_eq!(mixed[1]["name"], "Netflix");
+        assert_eq!(mixed[2]["title"], "P2P");
     }
 }

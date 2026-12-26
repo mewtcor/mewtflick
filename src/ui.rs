@@ -2160,7 +2160,7 @@ impl App {
         if !s(m, "description").is_empty() { ui.add(egui::Label::new(RichText::new(s(m, "description")).color(glass(0.88)).size(15.0)).wrap()); }
         ui.add_space(12.0);
         let streams = self.streams.as_ref().and_then(|(_, _, j)| peek(&Some(j.clone())));
-        let best = streams.as_ref().and_then(|r| r.as_ref().ok()).and_then(|list| arr(list).iter().find(|x| Self::cached(x)).or(arr(list).first()));
+        let best = streams.as_ref().and_then(|r| r.as_ref().ok()).and_then(Self::best_stream);
         let saved = arr(&self.mylist_last["list"]).iter().any(|item| s(item, "id") == s(m, "id"));
         let list_answer = peek(&self.mylist); // only an error stays here: an answer is taken over at once
         let list_busy = self.mylist.is_some() && list_answer.is_none();
@@ -2263,33 +2263,85 @@ impl App {
         });
     }
 
-    // right-hand drawer of the details page: quality chips, then stream rows, cached ("RD+") first; the first row is "Best"
+    fn best_stream(list: &Value) -> Option<&Value> {
+        let playable = || arr(list).iter().filter(|x| !s(x, "url").is_empty());
+        playable().find(|x| Self::cached(x)).or_else(|| playable().next())
+    }
+
+    // right-hand drawer of the details page: quality chips, then playable stream rows (cached "RD+" first, row 0 = "Best"),
+    // followed by clickable external links (e.g. WatchHub) and a clear notice if torrent-only sources were hidden
     fn stream_rows(&mut self, ui: &mut egui::Ui, list: &Value, m: &Value, typ: &str, vid: &str, label: &str) {
-        let mut v: Vec<&Value> = arr(list).iter().collect();
-        v.sort_by_key(|x| { let n = s(x, "name"); !(n.starts_with('[') && n.find("+]").is_some_and(|p| p < 6)) }); // stable: cached debrid streams start instantly
-        ui.horizontal_wrapped(|ui| for (q, name) in [("", "All"), ("4K", "4K"), ("1080p", "1080p"), ("720p", "720p")] {
-            let on = self.quality == q;
-            if ui.add(egui::Button::new(bold(name).color(if on { pl().bg } else { pl().text })).fill(if on { pl().text } else { pl().raise }).corner_radius(18.0).min_size(vec2(0.0, 32.0))).clicked() { self.quality = q }
-        });
-        let shown: Vec<&Value> = v.iter().copied().filter(|x| self.quality.is_empty() || Self::quality(x) == self.quality).collect();
-        if v.is_empty() { ui.label(RichText::new("No streams found. Install a stream addon (e.g. Torrentio, Comet, or MediaFusion) on the Addons page.").color(pl().weak)); }
-        for (i, x) in shown.into_iter().enumerate() {
-            let n = s(x, "name");
-            let cached = n.starts_with('[') && n.find("+]").is_some_and(|p| p < 6);
-            let r = egui::Frame::new().fill(pl().raise).corner_radius(12.0).inner_margin(12.0).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(bold(Self::quality(x)).size(16.0));
-                    ui.label(RichText::new(if cached { "Cached" } else { "Downloads first" }).color(if cached { pl().green } else { pl().warn }).size(12.0));
-                    ui.label(RichText::new(s(x, "addonName")).color(pl().weak).size(12.0));
-                    if i == 0 { ui.label(RichText::new("Best").color(pl().accent).size(12.0)); }
-                });
-                let t = if !s(x, "title").is_empty() { s(x, "title") } else { s(x, "description") };
-                ui.label(RichText::new(if t.is_empty() { n.replace('\n', " ") } else { t.to_string() }).color(pl().weak).size(12.0));
-            }).response;
-            let click = ui.interact(r.rect, ui.scope_id().with(("stream", r.rect.min.y as i32)), Sense::click());
-            if click.hovered() || i == 0 { ui.painter().rect_stroke(r.rect, 12.0, Stroke::new(if click.hovered() { 2.0 } else { 1.0 }, pl().accent), StrokeKind::Inside); }
-            if click.clicked() { self.play(x, m, typ, vid, label) }
+        let mut playable: Vec<&Value> = arr(list).iter().filter(|x| !s(x, "url").is_empty()).collect();
+        let external: Vec<&Value> = arr(list).iter().filter(|x| {
+            s(x, "url").is_empty() && { let u = s(x, "externalUrl"); u.starts_with("https://") || u.starts_with("http://") }
+        }).collect();
+        let torrent_only = arr(list).iter().filter(|x| s(x, "url").is_empty() && !s(x, "infoHash").is_empty()).count();
+        playable.sort_by_key(|x| { let n = s(x, "name"); !(n.starts_with('[') && n.find("+]").is_some_and(|p| p < 6)) }); // stable: cached debrid streams start instantly
+        if !playable.is_empty() {
+            ui.horizontal_wrapped(|ui| for (q, name) in [("", "All"), ("4K", "4K"), ("1080p", "1080p"), ("720p", "720p")] {
+                let on = self.quality == q;
+                if ui.add(egui::Button::new(bold(name).color(if on { pl().bg } else { pl().text })).fill(if on { pl().text } else { pl().raise }).corner_radius(18.0).min_size(vec2(0.0, 32.0))).clicked() { self.quality = q }
+            });
+            let shown: Vec<&Value> = playable.iter().copied().filter(|x| self.quality.is_empty() || Self::quality(x) == self.quality).collect();
+            if shown.is_empty() {
+                ui.label(RichText::new(format!("No {} streams available.", self.quality)).color(pl().weak));
+            }
+            for (i, x) in shown.into_iter().enumerate() {
+                let n = s(x, "name");
+                let cached = n.starts_with('[') && n.find("+]").is_some_and(|p| p < 6);
+                let r = egui::Frame::new().fill(pl().raise).corner_radius(12.0).inner_margin(12.0).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(bold(Self::quality(x)).size(16.0));
+                        ui.label(RichText::new(if cached { "Cached" } else { "Downloads first" }).color(if cached { pl().green } else { pl().warn }).size(12.0));
+                        ui.label(RichText::new(s(x, "addonName")).color(pl().weak).size(12.0));
+                        if i == 0 { ui.label(RichText::new("Best").color(pl().accent).size(12.0)); }
+                    });
+                    let t = if !s(x, "title").is_empty() { s(x, "title") } else { s(x, "description") };
+                    ui.label(RichText::new(if t.is_empty() { n.replace('\n', " ") } else { t.to_string() }).color(pl().weak).size(12.0));
+                }).response;
+                let click = ui.interact(r.rect, ui.scope_id().with(("stream", r.rect.min.y as i32)), Sense::click());
+                if click.hovered() || i == 0 { ui.painter().rect_stroke(r.rect, 12.0, Stroke::new(if click.hovered() { 2.0 } else { 1.0 }, pl().accent), StrokeKind::Inside); }
+                if click.clicked() { self.play(x, m, typ, vid, label) }
+            }
+        }
+        if !external.is_empty() {
+            if !playable.is_empty() { ui.add_space(10.0); }
+            ui.label(RichText::new("Watch externally").color(pl().weak).size(12.5));
+            for (i, x) in external.iter().enumerate() {
+                let ext_url = s(x, "externalUrl");
+                let heading = {
+                    let n = s(x, "name").replace('\n', " ");
+                    if !n.trim().is_empty() { n } else { s(x, "addonName").to_string() }
+                };
+                let desc = if !s(x, "title").is_empty() { s(x, "title") } else { s(x, "description") };
+                let r = egui::Frame::new().fill(pl().raise).corner_radius(12.0).inner_margin(12.0).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(bold(&heading).size(14.5));
+                        ui.label(RichText::new("Opens in browser ↗").color(pl().accent).size(12.0));
+                        if !s(x, "addonName").is_empty() && s(x, "addonName") != heading {
+                            ui.label(RichText::new(s(x, "addonName")).color(pl().weak).size(12.0));
+                        }
+                    });
+                    if !desc.is_empty() { ui.label(RichText::new(desc).color(pl().weak).size(12.0)); }
+                }).response;
+                let click = ui.interact(r.rect, ui.scope_id().with(("ext_stream", i, r.rect.min.y as i32)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if click.hovered() { ui.painter().rect_stroke(r.rect, 12.0, Stroke::new(1.5, pl().accent), StrokeKind::Inside); }
+                if click.clicked() { ui.ctx().open_url(egui::OpenUrl::new_tab(ext_url)); }
+            }
+        }
+        if torrent_only > 0 {
+            if !playable.is_empty() || !external.is_empty() { ui.add_space(8.0); }
+            let noun = if torrent_only == 1 { "source" } else { "sources" };
+            let msg = if playable.is_empty() {
+                format!("{torrent_only} torrent-only {noun} hidden — MewtFlick has no built-in BitTorrent engine. Add a Real-Debrid key in Settings → Accounts or install a debrid / direct-HTTP stream addon.")
+            } else {
+                format!("{torrent_only} torrent-only {noun} hidden (direct HTTP / debrid streams only).")
+            };
+            ui.add(egui::Label::new(RichText::new(msg).color(pl().weak).size(12.5)).wrap());
+        } else if playable.is_empty() && external.is_empty() {
+            ui.add(egui::Label::new(RichText::new("No streams found. Add a Real-Debrid key in Settings → Accounts, or install a debrid / direct-stream addon on the Addons page.").color(pl().weak)).wrap());
         }
     }
 }
@@ -2388,7 +2440,7 @@ impl eframe::App for App {
                                 self.hero = Some((s(m, "id").into(), job(ctx, &self.st, "/api/streams", &[("type", "movie"), ("id", s(m, "id"))], None)));
                             }
                             let list = peek(&self.hero.as_ref().map(|h| h.1.clone())).and_then(|r| r.ok());
-                            let best = list.as_ref().and_then(|l| arr(l).iter().find(|x| Self::cached(x)).or(arr(l).first()));
+                            let best = list.as_ref().and_then(Self::best_stream);
                             let mut backdrop = s(m, "background").to_string();
                             if !backdrop.starts_with("http") && core::valid_tmdb_id("movie", s(m, "id")) {
                                 if self.hero_art.as_ref().is_none_or(|h| h.0 != s(m, "id")) {
