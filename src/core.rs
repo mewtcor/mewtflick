@@ -1590,7 +1590,8 @@ fn profiles_api(st: &Shared, body: Option<&Value>) -> Result<Value, String> {
     } else if let Some(e) = b.get("edit").filter(|e| e.is_object()) {
         let i = find(&s, e["id"].as_str().unwrap_or(""))?;
         let pin = match e.get("pin") { Some(v) => Some(crate::pin::new_pin(v.as_str())?), None => None };
-        check(&mut s, i, &current)?;
+        let tier_only = e.get("ageTier").is_some() && e.get("name").is_none() && e.get("pin").is_none();
+        if !(tier_only && s.is_main()) { check(&mut s, i, &current)?; }
         if let Some(n) = e["name"].as_str() {
             let n = profile_name(n)?;
             if s.profiles.iter().enumerate().any(|(j, p)| j != i && p.name.to_lowercase() == n.to_lowercase()) { return Err(format!("There is already a profile called {n}")) }
@@ -1696,6 +1697,70 @@ mod tests {
         assert!(dir.join(format!("library-{kid}.json.removed")).exists());
         assert!(st.lock().unwrap().config["profileTrakt"][&kid].is_null(), "its Trakt sign-in goes");
         assert_eq!(LocalProfile::list(&serde_json::from_str(&fs::read_to_string(PROFILES).unwrap()).unwrap()).len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adding_profiles_validates_names_limits_tiers_and_admin_age_edits() {
+        let _guard = CWD_TEST.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("mewtflick-add-profiles-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        std::env::set_current_dir(&dir).unwrap();
+        let st: Shared = Arc::new(Mutex::new(State {
+            config: json!({}), tmdb_cache: HashMap::new(), shown: HashMap::new(), addons: vec![],
+            library: json!({}), profile: MAIN_PROFILE.into(), profiles: LocalProfile::list(&Value::Null), pin_tries: Default::default(),
+        }));
+        let call = |b: Value| profiles_api(&st, Some(&b));
+
+        // Invalid names rejected
+        assert!(call(json!({ "add": { "name": "" } })).is_err(), "empty name rejected");
+        assert!(call(json!({ "add": { "name": "   " } })).is_err(), "whitespace name rejected");
+        assert!(call(json!({ "add": { "name": "a".repeat(25) } })).is_err(), "over 24 chars rejected");
+
+        // Adding with default PIN + explicit Kids tier + trimmed name
+        let r1 = call(json!({ "add": { "name": "  Nash  ", "ageTier": "kids" } })).unwrap();
+        let nash_id = r1["added"].as_str().unwrap().to_string();
+        let nash = r1["profiles"].as_array().unwrap().iter().find(|p| p["id"] == nash_id).unwrap();
+        assert_eq!(nash["name"], "Nash");
+        assert_eq!(nash["ageTier"], "kids");
+        assert_eq!(nash["locked"], true);
+        assert_eq!(nash["mustChangePin"], true);
+
+        // Duplicate name rejected (case-insensitive)
+        assert!(call(json!({ "add": { "name": "nash" } })).is_err(), "duplicate name rejected");
+
+        // Adding with custom 4-digit PIN clears mustChangePin
+        let r2 = call(json!({ "add": { "name": "Alex", "pin": "2468" } })).unwrap();
+        let alex_id = r2["added"].as_str().unwrap().to_string();
+        let alex = r2["profiles"].as_array().unwrap().iter().find(|p| p["id"] == alex_id).unwrap();
+        assert_eq!(alex["ageTier"], "adult");
+        assert_eq!(alex["locked"], true);
+        assert_eq!(alex["mustChangePin"], false);
+        assert_ne!(alex["color"], nash["color"], "distinct colors assigned");
+
+        // Admin (main) can change ageTier of a newly added locked profile without needing that profile's PIN
+        let r3 = call(json!({ "edit": { "id": alex_id, "ageTier": "teen" } })).unwrap();
+        let alex_after = r3["profiles"].as_array().unwrap().iter().find(|p| p["id"] == alex_id).unwrap();
+        assert_eq!(alex_after["ageTier"], "teen");
+
+        // Invalid PIN on add rejected
+        assert!(call(json!({ "add": { "name": "BadPin", "pin": "12" } })).is_err());
+
+        // Non-main profile cannot set a restricted ageTier when adding or editing
+        call(json!({ "use": { "id": alex_id, "pin": "2468" } })).unwrap();
+        assert!(call(json!({ "edit": { "id": nash_id, "ageTier": "adult" } })).is_err(), "non-admin cannot change ageTier");
+        call(json!({ "use": { "id": "main", "pin": "1234" } })).unwrap();
+
+        // Max profiles cap enforced (1 main + 2 added = 3; add up to MAX_PROFILES)
+        for i in 3..MAX_PROFILES {
+            call(json!({ "add": { "name": format!("User{i}") } })).unwrap();
+        }
+        assert!(call(json!({ "add": { "name": "Overflow" } })).is_err(), "max profiles limit enforced");
+
+        // Persisted to profiles.json cleanly
+        let disk = LocalProfile::list(&serde_json::from_str(&fs::read_to_string(PROFILES).unwrap()).unwrap());
+        assert_eq!(disk.len(), MAX_PROFILES);
         let _ = fs::remove_dir_all(&dir);
     }
 
