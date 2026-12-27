@@ -763,11 +763,28 @@ fn set_active_prof(id: &str, tier: &str) {
     p.1 = norm.to_string();
 }
 
+/// Keyless genre safety fallback used only when no TMDB API key is configured and a title has no cached rating.
+fn keyless_tier_genre_ok(m: &Value, tier: u8) -> bool {
+    let gs: Vec<String> = m["genres"].as_array().into_iter().flatten()
+        .filter_map(Value::as_str).map(|g| g.trim().to_ascii_lowercase()).collect();
+    if gs.is_empty() { return false; }
+    let bad = |list: &[&str]| gs.iter().any(|g| list.iter().any(|b| g.contains(b)));
+    if tier == crate::age_tier::KIDS {
+        let safe = gs.iter().any(|g| g.contains("animation") || g.contains("family") || g.contains("kids"));
+        safe && !bad(&["horror", "thriller", "crime", "war", "mystery", "film-noir", "adult", "erotic"])
+    } else if tier == crate::age_tier::TEEN {
+        !bad(&["horror", "adult", "erotic", "film-noir"])
+    } else {
+        true
+    }
+}
+
 /// Filters a desktop list through local age_tier.rs.
 fn desktop_filter_list(st: &Shared, items: Vec<Value>, search_mode: bool) -> Vec<Value> {
     if !is_desktop_restricted() || items.is_empty() { return items }
     let pid = active_prof_id();
     let tier = crate::age_tier::rank(&active_tier()).unwrap_or(crate::age_tier::ADULT);
+    let has_tmdb = !st.lock().unwrap().config["tmdbApiKey"].as_str().unwrap_or("").is_empty();
     let ages = local_ages();
     let mut out = Vec::new();
     for mut m in items {
@@ -778,6 +795,13 @@ fn desktop_filter_list(st: &Shared, items: Vec<Value>, search_mode: bool) -> Vec
             continue;
         }
         let v = ages.verdict(st, &pid, tier, &typ, &id);
+        // Without a TMDB key, unrated addon titles have no rating lookup: use safe genre filtering.
+        if !has_tmdb && !v.hide_in_search && v.source == "unrated" {
+            if keyless_tier_genre_ok(&m, tier) {
+                out.push(m);
+            }
+            continue;
+        }
         let hide = if search_mode { v.hide_in_search } else { !v.allowed };
         if hide { continue }
         if !v.allowed {
@@ -1096,16 +1120,22 @@ pub fn api(st: &Shared, path: &str, q: &HashMap<String, String>, body: Option<Va
         "/api/meta" => {
             // TMDB first (any movie/series/show with an IMDb id once a key is saved); the addon (Cinemeta etc.) answers only when TMDB has no match or fails
             let (typ, id) = (g("type"), g("id"));
+            let has_tmdb = st.lock().unwrap().config["tmdbApiKey"].as_str().is_some_and(|key| !key.is_empty());
+            let mut deferred_keyless_tier: Option<(String, u8)> = None;
             if is_desktop_restricted() && torrentio_id(id.split(':').next().unwrap_or("")) {
                 let pid = active_prof_id();
                 let tier = crate::age_tier::rank(&active_tier()).unwrap_or(crate::age_tier::ADULT);
                 let v = local_ages().verdict(st, &pid, tier, &typ, &id);
                 if !v.allowed {
-                    return Ok(Some(json!({ "ageLocked": true, "type": typ, "id": id, "reason": v.reason, "cert": v.cert })));
+                    if !has_tmdb && !v.hide_in_search && v.source == "unrated" {
+                        deferred_keyless_tier = Some((pid, tier));
+                    } else {
+                        return Ok(Some(json!({ "ageLocked": true, "type": typ, "id": id, "reason": v.reason, "cert": v.cert })));
+                    }
                 }
             }
             let source = g("sourceAddon").parse::<usize>().ok();
-            let from_tmdb = if st.lock().unwrap().config["tmdbApiKey"].as_str().is_some_and(|key| !key.is_empty()) { tmdb(st, &typ, &id) } else { json!({}) };
+            let from_tmdb = if has_tmdb { tmdb(st, &typ, &id) } else { json!({}) };
             let on_tmdb = from_tmdb["name"].as_str().is_some_and(|name| !name.is_empty());
             if on_tmdb && typ == "movie" {
                 let mut meta = from_tmdb;
@@ -1129,6 +1159,17 @@ pub fn api(st: &Shared, path: &str, q: &HashMap<String, String>, body: Option<Va
                 None
             };
             let addon = addon_meta();
+            if let Some((pid, tier)) = deferred_keyless_tier {
+                if let Some(ref m) = addon {
+                    if keyless_tier_genre_ok(m, tier) {
+                        local_ages().grant(&pid, &typ, &id);
+                    } else {
+                        return Ok(Some(json!({ "ageLocked": true, "type": typ, "id": id, "reason": "Unrated (blocked for Kids)", "cert": "Unrated" })));
+                    }
+                } else {
+                    return Ok(Some(json!({ "ageLocked": true, "type": typ, "id": id, "reason": "Unrated (blocked for Kids)", "cert": "Unrated" })));
+                }
+            }
             if !on_tmdb { return addon.map(Some).ok_or_else(|| format!("no addon has meta for {id}")) }
             // a series: TMDB supplies the details, the addon keeps its episode list (Stremio episode ids) and identity
             let mut meta = addon.unwrap_or_else(|| json!({"id":id,"type":typ,"videos":[]}));
@@ -2247,5 +2288,20 @@ mod tmdb_tests {
         assert!(tm.contains("certification.lte=PG-13"));
         let am = tier_trending_path("movie", "", "", "NZ", "", "2026-12-27", "adult").unwrap();
         assert!(am.starts_with("trending/movie/week"));
+    }
+
+    #[test]
+    fn keyless_tier_genre_ok_filters_kids_and_teen() {
+        let anim_fam = json!({ "genres": ["Animation", "Family", "Adventure"] });
+        let dark_anim = json!({ "genres": ["Animation", "Horror", "Thriller"] });
+        let action = json!({ "genres": ["Action", "Sci-Fi"] });
+        let horror = json!({ "genres": ["Horror"] });
+        let none = json!({ "genres": [] });
+        assert!(keyless_tier_genre_ok(&anim_fam, crate::age_tier::KIDS));
+        assert!(!keyless_tier_genre_ok(&dark_anim, crate::age_tier::KIDS));
+        assert!(!keyless_tier_genre_ok(&action, crate::age_tier::KIDS));
+        assert!(!keyless_tier_genre_ok(&none, crate::age_tier::KIDS));
+        assert!(keyless_tier_genre_ok(&action, crate::age_tier::TEEN));
+        assert!(!keyless_tier_genre_ok(&horror, crate::age_tier::TEEN));
     }
 }

@@ -748,7 +748,8 @@ struct App {
     pin: Option<PinPad>,
     query: String,
     focus_search: bool,
-    app_update: Option<Arc<Mutex<Option<Result<String, String>>>>>,
+    app_update: Option<Arc<Mutex<Option<Result<ReleaseInfo, String>>>>>,
+    app_update_dl: Option<Arc<Mutex<UpdateDl>>>,
     library: Option<Job>,
     age_overrides: Option<Job>,            // Settings > Profiles > Title overrides (/api/age/overrides)
     ov_prof: String,
@@ -911,7 +912,7 @@ pub fn run(st: Shared) {
         let saved_kind: &'static str = match saved["addonsKind"].as_str() { Some("movie") => "movie", Some("series") => "series", Some("other") => "other", _ => "" };
         let profiles = core::api(&st, "/api/profiles", &HashMap::new(), None).ok().flatten().unwrap_or(Value::Null);
         let gate = profiles["ask"] == true; // more than one profile, or a locked main one: ask who is watching first
-        let mut app = App { st, view: View::Home, inspect: None, profs: None, prof_list: profiles, back: None, me_open: None, prof_gate: gate, prof_new: String::new(), prof_edit: None, prof_confirm: None, pin: None, query: String::new(), focus_search: false, app_update: None, library: None, age_overrides: None, ov_prof: String::new(), ov_key: String::new(), ov_is_series: false, mylist: None, mylist_last: Value::Null, lib_poll: None, lib_at: std::time::Instant::now(), catalogs: None, rows: HashMap::new(), more: HashMap::new(), disc: 0, browse_mode: 0, browse_type: "movie", browse_genre: String::new(), browse_provider: String::new(), browse_sort: String::new(), browse_page: 1, browse_pages: 1, browse_anime_cat: String::new(), browse_anime_step: 0, browse_job: None, page: None, season: None, quality: "", featured: 0, feature_mix: None, feature_random: RandomState::new(), hero: None, hero_art: None, similar: None, to_top: false, streams: None, addon_url: String::new(), catalogues: [None, None], addon_tab: saved_tab, addon_kind: saved_kind, addon_limit: 30, addon_key: (usize::MAX, "", String::new()), addon_q: String::new(), cfg_open: None, cfg_err: None, shared: None, config_new: None, updates: None, updates_at: std::time::Instant::now(), catalogues_stale: false, configuring: None, tmdb_key: String::new(), rd_key: String::new(), settings_tab: 0, coll_sort: String::new(), coll_page: 1, coll_pages: 1, coll_step: 0, trend_rows: HashMap::new(), srv_rows: HashMap::new(), recent: None, recent_open: None, next_settings: None, p2p_settings: None, rd_settings: None, tmdb_settings: None, trakt_id: String::new(), trakt_secret: String::new(), trakt_settings: None, sub_settings: None, trakt_code: None, trakt_polled: std::time::Instant::now(), status: Arc::default(), pending: Arc::default(), player: None, fullscreen: false, on_top: false, after: None };
+        let mut app = App { st, view: View::Home, inspect: None, profs: None, prof_list: profiles, back: None, me_open: None, prof_gate: gate, prof_new: String::new(), prof_edit: None, prof_confirm: None, pin: None, query: String::new(), focus_search: false, app_update: None, app_update_dl: None, library: None, age_overrides: None, ov_prof: String::new(), ov_key: String::new(), ov_is_series: false, mylist: None, mylist_last: Value::Null, lib_poll: None, lib_at: std::time::Instant::now(), catalogs: None, rows: HashMap::new(), more: HashMap::new(), disc: 0, browse_mode: 0, browse_type: "movie", browse_genre: String::new(), browse_provider: String::new(), browse_sort: String::new(), browse_page: 1, browse_pages: 1, browse_anime_cat: String::new(), browse_anime_step: 0, browse_job: None, page: None, season: None, quality: "", featured: 0, feature_mix: None, feature_random: RandomState::new(), hero: None, hero_art: None, similar: None, to_top: false, streams: None, addon_url: String::new(), catalogues: [None, None], addon_tab: saved_tab, addon_kind: saved_kind, addon_limit: 30, addon_key: (usize::MAX, "", String::new()), addon_q: String::new(), cfg_open: None, cfg_err: None, shared: None, config_new: None, updates: None, updates_at: std::time::Instant::now(), catalogues_stale: false, configuring: None, tmdb_key: String::new(), rd_key: String::new(), settings_tab: 0, coll_sort: String::new(), coll_page: 1, coll_pages: 1, coll_step: 0, trend_rows: HashMap::new(), srv_rows: HashMap::new(), recent: None, recent_open: None, next_settings: None, p2p_settings: None, rd_settings: None, tmdb_settings: None, trakt_id: String::new(), trakt_secret: String::new(), trakt_settings: None, sub_settings: None, trakt_code: None, trakt_polled: std::time::Instant::now(), status: Arc::default(), pending: Arc::default(), player: None, fullscreen: false, on_top: false, after: None };
         app.go(&cc.egui_ctx, if gate { View::Profiles } else { View::Home });
         Ok(Box::new(app))
     }));
@@ -1219,9 +1220,15 @@ impl App {
                 row(ui, false, |ui| ui.horizontal_wrapped(|ui| {
                     let state = self.app_update.as_ref().and_then(|c| c.lock().unwrap().clone());
                     let busy = self.app_update.is_some() && state.is_none();
-                    if ui.add_enabled(!busy, plain_btn(if busy { "Checking…" } else { "Check for updates" })).clicked() {
+                    let dl_state = self.app_update_dl.as_ref().map(|c| c.lock().unwrap().clone());
+                    let dl_busy = matches!(dl_state, Some(UpdateDl::Working(_)));
+                    if matches!(dl_state, Some(UpdateDl::ReadyToExit)) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if ui.add_enabled(!busy && !dl_busy, plain_btn(if busy { "Checking…" } else { "Check for updates" })).clicked() {
                         let cell = Arc::new(Mutex::new(None));
                         self.app_update = Some(cell.clone());
+                        self.app_update_dl = None;
                         let ctx = ctx.clone();
                         thread::spawn(move || {
                             let res = ureq::get("https://api.github.com/repos/mewtcor/mewtflick/releases/latest")
@@ -1230,22 +1237,37 @@ impl App {
                                 .map_err(|_| "Could not reach GitHub".to_string())
                                 .and_then(|mut r| r.body_mut().read_to_string().map_err(|_| "Invalid response".to_string()))
                                 .and_then(|s| serde_json::from_str::<Value>(&s).map_err(|_| "Invalid response".to_string()))
-                                .and_then(|v| v["tag_name"].as_str().map(str::to_owned).ok_or_else(|| "No releases found".to_string()));
+                                .and_then(|v| parse_release_info(&v));
                             *cell.lock().unwrap() = Some(res);
                             ctx.request_repaint();
                         });
                     }
                     match state {
-                        Some(Ok(tag)) => {
+                        Some(Ok(rel)) => {
                             let cur = env!("CARGO_PKG_VERSION");
-                            if tag.trim_start_matches('v') == cur {
+                            if !is_newer_version(&rel.tag, cur) {
                                 ui.label(RichText::new(format!("Up to date (v{cur})")).color(pl().green).size(13.0));
                             } else {
-                                ui.label(bold(format!("Update available: {tag}")).color(pl().accent).size(13.0));
-                                ui.hyperlink_to("Open GitHub Releases", "https://github.com/mewtcor/mewtflick/releases/latest");
+                                ui.label(bold(format!("Update available: {}", rel.tag)).color(pl().accent).size(13.0));
+                                if let Some(url) = rel.download_url.clone() {
+                                    if !dl_busy && ui.add(accent_btn("Download & Update")).clicked() {
+                                        let cell = Arc::new(Mutex::new(UpdateDl::Working(format!("Downloading {}…", rel.asset_name))));
+                                        self.app_update_dl = Some(cell.clone());
+                                        let ctx2 = ctx.clone();
+                                        let asset_name = rel.asset_name.clone();
+                                        thread::spawn(move || download_and_apply_update(url, asset_name, cell, ctx2));
+                                    }
+                                }
+                                ui.hyperlink_to("Release notes", &rel.html_url);
                             }
                         }
                         Some(Err(e)) => { ui.label(RichText::new(e).color(pl().warn).size(13.0)); }
+                        None => {}
+                    }
+                    match dl_state {
+                        Some(UpdateDl::Working(msg)) => { ui.spinner(); ui.label(RichText::new(msg).color(pl().weak).size(13.0)); }
+                        Some(UpdateDl::ReadyToExit) => { ui.label(RichText::new("Restarting MewtFlick…").color(pl().green).size(13.0)); }
+                        Some(UpdateDl::Error(e)) => { ui.label(RichText::new(e).color(pl().warn).size(13.0)); }
                         None => {}
                     }
                 }));
@@ -2709,6 +2731,7 @@ impl eframe::App for App {
                         };
                         let mut any_shown = false;
                         let mut any_pending = false;
+                        let mut using_addon_fallback = false;
                         for (idx, (key, title, ty, genre, prov)) in defs.iter().enumerate() {
                             let j = self.trend_rows.entry((*key).to_string()).or_insert_with(|| {
                                 job(ctx, &self.st, "/api/trending", &[("type", ty), ("genre", genre), ("provider", prov)], None)
@@ -2716,6 +2739,7 @@ impl eframe::App for App {
                             match peek(&Some(j)) {
                                 Some(Ok(res)) if !arr(&res["items"]).is_empty() => {
                                     any_shown = true;
+                                    if s(&res, "source") == "addon" { using_addon_fallback = true; }
                                     ui.add_space(14.0);
                                     Self::heading(ui, title, None, 0);
                                     hscroll(("tier_row", *key)).show(ui, |ui| {
@@ -2738,6 +2762,11 @@ impl eframe::App for App {
                                 ui.label(bold("Add a TMDB API key to enable Kids & Teen catalogues").size(15.0));
                                 ui.add_space(4.0);
                                 ui.label(RichText::new("Kids and Teen profiles verify official age ratings through TMDB and hide unrated titles for safety. Switch to Admin → Settings → Accounts and add a free TMDB v3 API key.").color(pl().weak).size(13.0));
+                            });
+                        } else if using_addon_fallback {
+                            ui.add_space(18.0);
+                            egui::Frame::new().fill(Color32::from_white_alpha(7)).corner_radius(14.0).inner_margin(14.0).show(ui, |ui| {
+                                ui.label(RichText::new("Showing genre-filtered catalogues (no TMDB key). Add a free TMDB API key in Admin → Settings → Accounts for official PG / PG-13 rating verification and more rows.").color(pl().weak).size(12.5));
                             });
                         }
                     } else {
@@ -4036,6 +4065,179 @@ impl App {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct ReleaseInfo {
+    tag: String,
+    html_url: String,
+    download_url: Option<String>,
+    asset_name: String,
+}
+
+#[derive(Clone, Debug)]
+enum UpdateDl {
+    Working(String),
+    ReadyToExit,
+    Error(String),
+}
+
+fn parse_semver(s: &str) -> Vec<u32> {
+    s.trim().trim_start_matches(['v', 'V'])
+        .split(['.', '-', '+'])
+        .take(3)
+        .map(|p| p.parse::<u32>().unwrap_or(0))
+        .collect()
+}
+
+fn is_newer_version(latest: &str, current: &str) -> bool {
+    let mut a = parse_semver(latest);
+    let mut b = parse_semver(current);
+    let n = a.len().max(b.len());
+    a.resize(n, 0);
+    b.resize(n, 0);
+    a > b
+}
+
+fn parse_release_info(v: &Value) -> Result<ReleaseInfo, String> {
+    let tag = v["tag_name"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| "No releases found".to_string())?.to_string();
+    let html_url = v["html_url"].as_str().filter(|s| s.starts_with("https://")).unwrap_or("https://github.com/mewtcor/mewtflick/releases/latest").to_string();
+    let assets = v["assets"].as_array();
+    let pick = assets.and_then(|list| {
+        list.iter().find(|a| {
+            let n = a["name"].as_str().unwrap_or("").to_ascii_lowercase();
+            n.ends_with(".zip") && (n.contains("win") || n.contains("mewtflick"))
+        }).or_else(|| list.iter().find(|a| a["name"].as_str().unwrap_or("").to_ascii_lowercase().ends_with(".exe")))
+    });
+    let (download_url, asset_name) = match pick {
+        Some(a) => (
+            a["browser_download_url"].as_str().filter(|u| u.starts_with("https://")).map(str::to_owned),
+            a["name"].as_str().unwrap_or("update").to_string(),
+        ),
+        None => (None, String::new()),
+    };
+    Ok(ReleaseInfo { tag, html_url, download_url, asset_name })
+}
+
+#[cfg(windows)]
+fn find_mewtflick_exe(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if let Some(hit) = find_mewtflick_exe(&p) { return Some(hit); }
+        } else if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("mewtflick.exe")) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn download_and_apply_update(url: String, asset_name: String, cell: Arc<Mutex<UpdateDl>>, ctx: egui::Context) {
+    let set = |st: UpdateDl| {
+        *cell.lock().unwrap() = st;
+        ctx.request_repaint();
+    };
+    #[cfg(not(windows))]
+    {
+        let _ = (url, asset_name);
+        set(UpdateDl::Error("Automatic update is currently supported on Windows. Use Release notes to download.".into()));
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let run = || -> Result<(), String> {
+            let cur_exe = std::env::current_exe().map_err(|_| "Could not locate current executable".to_string())?;
+            let tmp_dir = std::env::temp_dir().join(format!("mewtflick-update-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            std::fs::create_dir_all(&tmp_dir).map_err(|_| "Could not create temp update folder".to_string())?;
+            let dl_path = tmp_dir.join(if asset_name.is_empty() { "update.zip" } else { &asset_name });
+            let mut resp = ureq::get(&url)
+                .header("User-Agent", "MewtFlick")
+                .config().timeout_global(Some(Duration::from_secs(90))).build().call()
+                .map_err(|_| "Download failed — check your internet connection".to_string())?;
+            let mut body = resp.body_mut().as_reader();
+            let mut f = std::fs::File::create(&dl_path).map_err(|_| "Could not write update file".to_string())?;
+            std::io::copy(&mut body, &mut f).map_err(|_| "Download interrupted".to_string())?;
+            drop(f);
+
+            let exe_src = if asset_name.to_ascii_lowercase().ends_with(".zip") {
+                set(UpdateDl::Working("Extracting update…".into()));
+                let extract_dir = tmp_dir.join("extracted");
+                let ps_cmd = format!(
+                    "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+                    dl_path.display().to_string().replace('\'', "''"),
+                    extract_dir.display().to_string().replace('\'', "''"),
+                );
+                let st = std::process::Command::new("powershell.exe")
+                    .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status()
+                    .map_err(|_| "Could not run PowerShell to extract update".to_string())?;
+                if !st.success() { return Err("Failed to extract update archive".into()); }
+                find_mewtflick_exe(&extract_dir).ok_or_else(|| "mewtflick.exe not found in release archive".to_string())?
+            } else {
+                dl_path.clone()
+            };
+
+            // Verify PE magic header ("MZ") and non-trivial binary size before staging
+            let meta = std::fs::metadata(&exe_src).map_err(|_| "Could not inspect downloaded binary".to_string())?;
+            if meta.len() < 512_000 { return Err("Downloaded update looks incomplete".into()); }
+            let mut magic = [0u8; 2];
+            {
+                use std::io::Read;
+                let mut f = std::fs::File::open(&exe_src).map_err(|_| "Could not read downloaded binary".to_string())?;
+                f.read_exact(&mut magic).map_err(|_| "Downloaded binary is unreadable".to_string())?;
+            }
+            if &magic != b"MZ" { return Err("Downloaded file is not a valid Windows executable".into()); }
+
+            set(UpdateDl::Working("Staging update…".into()));
+            let staged = cur_exe.with_extension("exe.new");
+            let backup = cur_exe.with_extension("exe.old");
+            std::fs::copy(&exe_src, &staged).map_err(|_| "Could not write next to mewtflick.exe (check folder permissions)".to_string())?;
+
+            let pid = std::process::id();
+            let script_path = tmp_dir.join("apply.cmd");
+            let script = format!(
+                "@echo off\r\n\
+                 set \"PID={pid}\"\r\n\
+                 set \"CUR={cur}\"\r\n\
+                 set \"NEW={new}\"\r\n\
+                 set \"OLD={old}\"\r\n\
+                 for /L %%i in (1,1,30) do (\r\n\
+                   tasklist /FI \"PID eq %PID%\" 2>NUL | find \"%PID%\" >NUL || goto swap\r\n\
+                   ping -n 2 127.0.0.1 >NUL\r\n\
+                 )\r\n\
+                 :swap\r\n\
+                 del /f /q \"%OLD%\" >NUL 2>&1\r\n\
+                 move /y \"%CUR%\" \"%OLD%\" >NUL 2>&1\r\n\
+                 move /y \"%NEW%\" \"%CUR%\" >NUL 2>&1\r\n\
+                 if exist \"%CUR%\" (\r\n\
+                   del /f /q \"%OLD%\" >NUL 2>&1\r\n\
+                   start \"\" \"%CUR%\"\r\n\
+                 ) else (\r\n\
+                   move /y \"%OLD%\" \"%CUR%\" >NUL 2>&1\r\n\
+                 )\r\n\
+                 rmdir /s /q \"{tmp}\" >NUL 2>&1\r\n",
+                cur = cur_exe.display(),
+                new = staged.display(),
+                old = backup.display(),
+                tmp = tmp_dir.display(),
+            );
+            std::fs::write(&script_path, script).map_err(|_| "Could not write updater script".to_string())?;
+            std::process::Command::new("cmd.exe")
+                .args(["/C", &script_path.display().to_string()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|_| "Could not launch updater helper".to_string())?;
+            Ok(())
+        };
+        match run() {
+            Ok(()) => set(UpdateDl::ReadyToExit),
+            Err(e) => set(UpdateDl::Error(e)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4163,6 +4365,27 @@ mod tests {
         assert!(!needs_eng_subs_for_audio(&[a(1, "日本語"), a(2, "English")]), "dual audio with English does not");
         assert!(!needs_eng_subs_for_audio(&[a(1, "Unknown")]), "untagged audio leaves subs off");
         assert!(!needs_eng_subs_for_audio(&[]), "no audio tracks leaves subs off");
+    }
+
+    #[test]
+    fn update_version_comparison_and_release_asset_parsing() {
+        assert!(is_newer_version("v0.1.4", "0.1.3"));
+        assert!(is_newer_version("v0.1.10", "0.1.9"));
+        assert!(is_newer_version("1.0.0", "0.9.9"));
+        assert!(!is_newer_version("v0.1.3", "0.1.3"));
+        assert!(!is_newer_version("v0.1.2", "0.1.3"));
+
+        let rel = parse_release_info(&json!({
+            "tag_name": "v0.1.4",
+            "html_url": "https://github.com/mewtcor/mewtflick/releases/tag/v0.1.4",
+            "assets": [
+                { "name": "checksums.txt", "browser_download_url": "https://example.com/checksums.txt" },
+                { "name": "MewtFlick-windows-x64.zip", "browser_download_url": "https://example.com/MewtFlick-windows-x64.zip" }
+            ]
+        })).unwrap();
+        assert_eq!(rel.tag, "v0.1.4");
+        assert_eq!(rel.asset_name, "MewtFlick-windows-x64.zip");
+        assert_eq!(rel.download_url.as_deref(), Some("https://example.com/MewtFlick-windows-x64.zip"));
     }
 }
 
