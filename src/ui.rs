@@ -416,7 +416,13 @@ fn title_row(ui: &mut egui::Ui, first: bool, title: &str, hint: &str, right: imp
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
     }));
 }
-fn accent_btn(label: &str) -> egui::Button<'static> { egui::Button::new(bold(label).color(pl().on_accent)).fill(pl().accent).corner_radius(18.0) }
+fn accent_btn(label: &str) -> egui::Button<'static> {
+    if pl().light {
+        egui::Button::new(bold(label).color(pl().on_accent)).fill(pl().accent).stroke(Stroke::NONE).corner_radius(18.0)
+    } else {
+        egui::Button::new(bold(label).color(pl().text)).fill(glass(0.20)).stroke(Stroke::new(1.0, glass(0.30))).corner_radius(18.0)
+    }
+}
 fn plain_btn(label: &str) -> egui::Button<'static> { egui::Button::new(label.to_string()).corner_radius(18.0) }
 // A masked API key group: status row, field row, Clear/Save row. Returns (save, clear) clicks.
 fn key_group(ui: &mut egui::Ui, label: &str, title: &str, hint: &str, status: Option<(&str, bool)>, ready: bool, can_clear: bool, key: &mut String, placeholder: &str) -> (bool, bool) {
@@ -852,8 +858,16 @@ fn apply(ctx: &egui::Context) {
     v.selection.stroke.color = pl().text;
     v.widgets.noninteractive.fg_stroke.color = pl().text;
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] { w.fg_stroke.color = pl().text; w.corner_radius = 16.0.into(); }
-    v.widgets.inactive.weak_bg_fill = glass(0.09);
-    v.widgets.hovered.weak_bg_fill = glass(0.18);
+    v.widgets.inactive.weak_bg_fill = glass(0.08);
+    v.widgets.inactive.bg_fill = glass(0.08);
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
+    v.widgets.hovered.weak_bg_fill = glass(0.15);
+    v.widgets.hovered.bg_fill = glass(0.15);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, glass(0.24));
+    v.widgets.active.weak_bg_fill = pl().text;
+    v.widgets.active.bg_fill = pl().text;
+    v.widgets.active.bg_stroke = Stroke::NONE;
+    v.widgets.active.fg_stroke.color = pl().bg;
     ctx.set_visuals(v);
     ctx.all_styles_mut(|st| { st.interaction.selectable_labels = false; st.spacing.item_spacing = vec2(10.0, 8.0); st.spacing.button_padding = vec2(12.0, 6.0); });
 }
@@ -2077,7 +2091,11 @@ impl App {
             icon(&pt, b.center(), BACK, 30.0);
             if ui.interact(b, ui.scope_id().with("back"), Sense::click()).clicked() { back = true }
             pt.text(rect.min + vec2(100.0, 52.0), egui::Align2::LEFT_CENTER, &p.title, font(22.0), white);
-            let badge = stream_badge(&mpv);
+            let mut badge = stream_badge(&mpv);
+            if let Some(p2p) = crate::torrent::active_status() {
+                if !badge.is_empty() { badge.push_str("  ·  "); }
+                badge.push_str(&p2p);
+            }
             if !badge.is_empty() {
                 pt.text(rect.min + vec2(100.0, 78.0), egui::Align2::LEFT_CENTER, &badge, FontId::proportional(13.0), Color32::from_white_alpha(175));
             }

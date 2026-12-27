@@ -197,6 +197,23 @@ pub fn stop_active() {
     }
 }
 
+/// Non-blocking P2P status string for the player HUD (peer count & download speed), or None when not streaming P2P.
+pub fn active_status() -> Option<String> {
+    let eng = ENGINE.try_lock().ok()?.clone()?;
+    let id = (*eng.active.try_lock().ok()?)?;
+    let handle = eng.session.get(TorrentIdOrHash::Id(id))?;
+    let st = handle.stats();
+    if let Some(live) = st.live {
+        let peers = live.snapshot.peer_stats.live;
+        let mbps = live.download_speed.mbps;
+        if mbps >= 0.05 {
+            return Some(format!("P2P · {peers} peers · {mbps:.1} MB/s"));
+        }
+        return Some(format!("P2P · {peers} peers"));
+    }
+    Some("P2P · connecting…".into())
+}
+
 /// Non-blocking cleanup helper for UI close paths.
 pub fn stop_active_async() {
     if ENGINE.lock().unwrap().is_none() {
