@@ -198,7 +198,7 @@ fn strictest_tier(tiers: &[&str]) -> &'static str {
 }
 
 // the in-app player: libmpv drawing into our GL surface, controls painted over it by player_ui
-struct Player { next: Option<Next>, advance: bool, mpv: Arc<crate::player::Mpv>, progress: Option<ProgressTarget>, title: String, meta: Value, time: f64, dur: f64, saved: Instant, moved: Instant, pop: Pop, sub_lang: Option<String>, scrub: Option<f64>, closing: bool, src: Option<String>, started: bool, fix: Option<Arc<Mutex<Option<Result<String, String>>>>>, note: String, toast: Option<(String, Instant)>, aspect: u8, audio_dsp: u8,
+struct Player { next: Option<Next>, advance: bool, mpv: Arc<crate::player::Mpv>, progress: Option<ProgressTarget>, title: String, meta: Value, time: f64, dur: f64, saved: Instant, moved: Instant, pop: Pop, sub_lang: Option<String>, scrub: Option<f64>, closing: bool, src: Option<String>, started: bool, fix: Option<Arc<Mutex<Option<Result<String, String>>>>>, note: String, toast: Option<(String, Instant)>, aspect: u8, audio_dsp: u8, paused_at: Option<Instant>, xray_dismissed: bool,
     auto: bool, nx_off: bool, nx_at: Option<f64>, scrob: &'static str } // Up next: plays by itself, card dismissed, playback time it fires at (set while the card shows); last Trakt scrobble sent
 #[derive(Clone)] struct Next { m: Value, typ: String, vid: String, label: String, q: &'static str } // the following episode and the quality being watched
 struct ProgressTarget { id: String, typ: String, video: String, skips: Arc<Mutex<Vec<core::Skip>>> } // skips: TheIntroDB / IntroDB spans, filled in after playback starts
@@ -2056,6 +2056,16 @@ impl App {
         let loading = !failed && !p.closing && p.note.is_empty() && mpv.num("time-pos").is_none(); // file still being opened: a huge remote MKV can take 8 s
         let mut want_fix = false;
         let paused = mpv.flag("pause");
+        if paused && !loading && !failed && !p.closing && p.started {
+            let since = *p.paused_at.get_or_insert_with(Instant::now);
+            if !p.xray_dismissed && p.pop == Pop::None {
+                if since.elapsed() >= Duration::from_millis(1200) { p.pop = Pop::XRay; }
+                else { ctx.request_repaint_after(Duration::from_millis(200)); }
+            }
+        } else {
+            if p.paused_at.take().is_some() && p.pop == Pop::XRay { p.pop = Pop::None; }
+            p.xray_dismissed = false;
+        }
         if ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_down()) { p.moved = Instant::now() }
         if let Some(target) = p.progress.as_ref().filter(|_| !p.closing && !loading && !failed && p.dur > 0.0) {
             if let Some(act) = scrobble_due(p.scrob, paused, p.time, p.dur) { p.scrob = act; core::scrobble(&self.st, &target.typ, &target.video, act, p.time, p.dur) }
@@ -2118,7 +2128,10 @@ impl App {
                 let name = apply_audio_dsp(&mpv, p.audio_dsp);
                 p.toast = Some((format!("Audio: {name}"), Instant::now()));
             }
-            if i.key_pressed(egui::Key::I) { p.pop = if p.pop == Pop::XRay { Pop::None } else { Pop::XRay }; }
+            if i.key_pressed(egui::Key::I) {
+                if p.pop == Pop::XRay { p.pop = Pop::None; if paused { p.xray_dismissed = true; } }
+                else { p.pop = Pop::XRay; }
+            }
             if i.key_pressed(egui::Key::H) { p.pop = if p.pop == Pop::Keys { Pop::None } else { Pop::Keys } }
             if i.key_pressed(egui::Key::Escape) || i.pointer.button_pressed(egui::PointerButton::Extra1) { if self.fullscreen { fs = true } else { back = true } }
             if p.pop == Pop::None && i.smooth_scroll_delta.y.abs() > 0.1 {
@@ -2133,7 +2146,7 @@ impl App {
             let m2 = mpv.clone();
             ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, _| m2.render(info.screen_size_px[0] as i32, info.screen_size_px[1] as i32))) });
             let screen = ui.interact(rect, ui.scope_id().with("video"), Sense::click());
-            if screen.double_clicked() { fs = true } else if screen.clicked() { if p.pop != Pop::None { p.pop = Pop::None } else { toggle = true } }
+            if screen.double_clicked() { fs = true } else if screen.clicked() { if p.pop != Pop::None { if p.pop == Pop::XRay && paused { p.xray_dismissed = true; } p.pop = Pop::None } else { toggle = true } }
             if failed || !p.note.is_empty() { // load failed, or a Real-Debrid transcode retry is under way
                 let msg = if p.note.is_empty() { "Playback failed" } else { p.note.as_str() };
                 ui.painter().text(rect.center() - vec2(0.0, 30.0), egui::Align2::CENTER_CENTER, msg, FontId::new(20.0, FontFamily::Name("bold".into())), Color32::WHITE);
@@ -2278,7 +2291,10 @@ impl App {
                 let on = p.pop == pop;
                 pt.rect_filled(br, 18.0, if on { white } else { Color32::from_white_alpha(40) });
                 pt.text(br.center(), egui::Align2::CENTER_CENTER, label, font(15.0), if on { Color32::BLACK } else { white });
-                if ui.interact(br, ui.scope_id().with(label), Sense::click()).clicked() { p.pop = if on { Pop::None } else { pop } }
+                if ui.interact(br, ui.scope_id().with(label), Sense::click()).clicked() {
+                    if on && pop == Pop::XRay && paused { p.xray_dismissed = true; }
+                    p.pop = if on { Pop::None } else { pop }
+                }
                 x -= w + 10.0;
             }
         });
@@ -2733,7 +2749,7 @@ impl eframe::App for App {
             let ready = self.pending.lock().unwrap().take();
             if let Some((mpv, title, progress, next, meta)) = ready {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("MewtFlick — {title}")));
-                self.player = Some(Player { next, advance: false, mpv, progress, title, meta, time: 0.0, dur: 0.0, saved: Instant::now(), moved: Instant::now(), pop: Pop::None, sub_lang: None, scrub: None, closing: false, src: None, started: false, fix: None, note: String::new(), toast: None, aspect: 0, audio_dsp: 0, auto: core::auto_next(&self.st), nx_off: false, nx_at: None, scrob: "" });
+                self.player = Some(Player { next, advance: false, mpv, progress, title, meta, time: 0.0, dur: 0.0, saved: Instant::now(), moved: Instant::now(), pop: Pop::None, sub_lang: None, scrub: None, closing: false, src: None, started: false, fix: None, note: String::new(), toast: None, aspect: 0, audio_dsp: 0, paused_at: None, xray_dismissed: false, auto: core::auto_next(&self.st), nx_off: false, nx_at: None, scrob: "" });
             }
         }
         if self.player.is_some() { self.player_ui(root, ctx); return }
