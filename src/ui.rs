@@ -1724,10 +1724,9 @@ impl App {
         let (h, full) = (44.0, ui.available_width());
         let (bar, _) = ui.allocate_exact_size(vec2(full, h), Sense::hover());
         // Top-left wordmark (click returns Home)
-        let brand_r = egui::Rect::from_min_size(bar.min, vec2(130.0, h));
+        let brand_r = egui::Rect::from_min_size(bar.min, vec2(140.0, h));
         let bresp = ui.interact(brand_r, ui.scope_id().with("cbrand"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        ui.painter().circle_filled(egui::pos2(brand_r.left() + 6.0, brand_r.center().y), 4.0, pl().mark);
-        ui.painter().text(egui::pos2(brand_r.left() + 18.0, brand_r.center().y), egui::Align2::LEFT_CENTER, "MewtFlick", FontId::new(18.0, FontFamily::Name("bold".into())), pl().text);
+        draw_mewt_wordmark(ui.painter(), egui::pos2(brand_r.left() + 2.0, brand_r.center().y), 19.0, "ewtFlick", pl().text);
         if bresp.clicked() { act.go = Some(View::Home) }
 
         // Top-center floating search squircle (borderless at rest, seamless hairline on hover/focus)
@@ -1816,15 +1815,12 @@ impl App {
         egui::Panel::left("boreal_nav").resizable(false).exact_size(204.0)
             .frame(egui::Frame::new().fill(pl().panel).stroke(Stroke::new(1.0, pl().line)).inner_margin(egui::Margin::same(16)))
             .show(root, |ui| {
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
-                    ui.painter().rect_filled(r, 9.0, pl().mark);
-                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "m", FontId::new(17.0, FontFamily::Name("bold".into())), Color32::WHITE);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(bold("MewtFlick").color(pl().text).size(16.0));
-                        ui.label(RichText::new("Boreal").color(pl().weak).size(11.5));
-                    });
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let (r, bresp) = ui.allocate_exact_size(vec2(150.0, 24.0), Sense::click());
+                    draw_mewt_wordmark(ui.painter(), egui::pos2(r.left(), r.center().y), 18.0, "ewtFlick", pl().text);
+                    if bresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { act.go = Some(View::Home) }
+                    ui.label(RichText::new("Boreal").color(pl().weak).size(11.5));
                 });
                 ui.add_space(18.0);
                 for (label, v) in tabs {
@@ -1938,10 +1934,9 @@ impl App {
         let update = matches!(peek(&self.updates), Some(Ok(v)) if !arr(&v).is_empty());
         let tabs = [("Home", View::Home), ("Browse", View::Discover), ("Live", View::Live), ("Library", View::Library), ("Addons", View::Addons)];
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-            ui.painter().rect_filled(r, 9.0, pl().accent);
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "m", FontId::new(18.0, FontFamily::Name("bold".into())), pl().on_accent);
-            ui.label(bold("MewtFlick").size(20.0));
+            let (r, bresp) = ui.allocate_exact_size(vec2(124.0, 28.0), Sense::click());
+            draw_mewt_wordmark(ui.painter(), egui::pos2(r.left(), r.center().y), 20.0, "ewtFlick", pl().text);
+            if bresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { act.go = Some(View::Home) }
             ui.add_space(18.0);
             let (pill, _) = ui.allocate_exact_size(vec2(tabs.len() as f32 * 84.0 + 8.0, 40.0), Sense::hover());
             ui.painter().rect(pill, 20.0, pl().panel, Stroke::new(1.0, pl().line), StrokeKind::Inside);
@@ -4112,6 +4107,30 @@ fn avatar(ui: &egui::Ui, centre: egui::Pos2, half: f32, p: &Value) {
 }
 
 /// A profile's round avatar (the top bar and its menu): its initial on its colour.
+/// Mewt folded-mountain M mark (from Mewt Photos AppHeader, 28x26 coordinate space).
+fn draw_mewt_logo(painter: &egui::Painter, rect: egui::Rect, ink: Color32) {
+    let pt = |x: f32, y: f32| egui::pos2(rect.left() + x * rect.width() / 28.0, rect.top() + y * rect.height() / 26.0);
+    painter.add(egui::Shape::convex_polygon(vec![pt(0.0, 5.0), pt(7.0, 11.0), pt(7.0, 20.0), pt(0.0, 25.0)], ink, Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(vec![pt(21.0, 11.0), pt(28.0, 5.0), pt(28.0, 25.0), pt(21.0, 20.0)], ink, Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(vec![pt(0.0, 5.0), pt(6.0, 1.0), pt(14.0, 8.0), pt(14.0, 18.0)], c(0x558fe4), Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(vec![pt(14.0, 8.0), pt(22.0, 1.0), pt(28.0, 5.0), pt(14.0, 18.0)], c(0x30d5a0), Stroke::NONE));
+}
+
+/// Brand wordmark in "[M-Logo]ewt..." format (logo sits flush as the capital M).
+fn draw_mewt_wordmark(painter: &egui::Painter, left_center: egui::Pos2, font_size: f32, suffix: &str, ink: Color32) {
+    let lh = font_size * 0.94;
+    let lw = lh * (28.0 / 26.0);
+    let logo_rect = egui::Rect::from_min_size(egui::pos2(left_center.x, left_center.y - lh * 0.5 - 0.5), vec2(lw, lh));
+    draw_mewt_logo(painter, logo_rect, ink);
+    painter.text(
+        egui::pos2(logo_rect.right() + 1.5, left_center.y),
+        egui::Align2::LEFT_CENTER,
+        suffix,
+        FontId::new(font_size, FontFamily::Name("bold".into())),
+        ink,
+    );
+}
+
 fn avatar_round(ui: &egui::Ui, centre: egui::Pos2, half: f32, p: &Value) {
     ui.painter().circle_filled(centre, half, Color32::from_hex(s(p, "color")).unwrap_or(pl().accent));
     let letter = s(p, "name").trim().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "M".into());
