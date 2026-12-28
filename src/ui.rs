@@ -2178,7 +2178,8 @@ impl App {
             if self.fullscreen {
                 let now_txt = local_now_label();
                 if !now_txt.is_empty() {
-                    ui.painter().text(rect.right_top() + vec2(-28.0, 26.0), egui::Align2::RIGHT_CENTER, &now_txt, FontId::new(15.0, FontFamily::Name("bold".into())), Color32::from_white_alpha(if show { 215 } else { 115 }));
+                    let pos = if show { rect.right_top() + vec2(-92.0, 60.0) } else { rect.right_top() + vec2(-28.0, 26.0) };
+                    ui.painter().text(pos, egui::Align2::RIGHT_CENTER, &now_txt, FontId::new(15.0, FontFamily::Name("bold".into())), Color32::from_white_alpha(if show { 200 } else { 115 }));
                 }
             }
             if !show { ctx.set_cursor_icon(egui::CursorIcon::None); return }
@@ -2282,13 +2283,15 @@ impl App {
             }
         });
 
-        // menus (Stremio-like dark panel, bottom right)
+        // menus (neutral obsidian Cinema glass panel, bottom right)
         if show && p.pop != Pop::None {
             let tr = tracks(&mpv);
             let subs: Vec<&Track> = tr.iter().filter(|t| t.kind == "sub").collect();
-            egui::Area::new(egui::Id::unique("pop")).fixed_pos(egui::pos2(rect.right() - 700.0, rect.bottom() - 480.0)).order(egui::Order::Foreground).show(ctx, |ui| {
-                egui::Frame::new().fill(Color32::from_rgba_unmultiplied(0x12, 0x10, 0x26, 0xf2)).corner_radius(16.0).inner_margin(22.0).show(ui, |ui| {
-                    ui.set_width(640.0); ui.set_height(290.0);
+            let pop_h = if p.pop == Pop::XRay { 348.0 } else { 290.0 };
+            let pop_y = (rect.bottom() - pop_h - 190.0).max(rect.top() + 100.0);
+            egui::Area::new(egui::Id::unique("pop")).fixed_pos(egui::pos2((rect.right() - 700.0).max(rect.left() + 24.0), pop_y)).order(egui::Order::Foreground).show(ctx, |ui| {
+                egui::Frame::new().fill(Color32::from_rgba_unmultiplied(0x0E, 0x10, 0x16, 0xEE)).stroke(Stroke::new(1.0, Color32::from_white_alpha(24))).corner_radius(16.0).inner_margin(22.0).show(ui, |ui| {
+                    ui.set_width(640.0); ui.set_height(pop_h);
                     let item = |ui: &mut egui::Ui, on: bool, t: &str, sub: &str| -> bool {
                         let r = egui::Frame::new().fill(if on { Color32::from_white_alpha(22) } else { Color32::TRANSPARENT }).corner_radius(10.0).inner_margin(egui::Margin::symmetric(12, 7)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -2370,12 +2373,8 @@ impl App {
                                 let mut facts: Vec<String> = Vec::new();
                                 if !s(&p.meta, "releaseInfo").is_empty() { facts.push(s(&p.meta, "releaseInfo").into()); }
                                 if !s(&p.meta, "runtime").is_empty() { facts.push(s(&p.meta, "runtime").into()); }
-                                if !s(&p.meta, "imdbRating").is_empty() { facts.push(format!("★ {}", s(&p.meta, "imdbRating"))); }
-                                let rem = (p.dur - p.time).max(0.0);
-                                if rem > 60.0 {
-                                    let end = ends_at_label(rem);
-                                    if !end.is_empty() { facts.push(end); }
-                                }
+                                let rating = if !s(&p.meta, "imdbRating").is_empty() { s(&p.meta, "imdbRating") } else { s(&p.meta, "tmdbRating") };
+                                if !rating.is_empty() { facts.push(format!("★ {rating}")); }
                                 if !facts.is_empty() {
                                     ui.label(RichText::new(facts.join("  ·  ")).size(13.0).color(Color32::from_gray(195)));
                                 }
@@ -2386,21 +2385,29 @@ impl App {
                                 let desc = s(&p.meta, "description");
                                 if !desc.is_empty() {
                                     ui.add_space(6.0);
-                                    ui.label(RichText::new(desc).size(13.0).color(Color32::from_gray(210)));
+                                    let short: String = if desc.chars().count() > 260 { format!("{}…", desc.chars().take(257).collect::<String>().trim_end()) } else { desc.to_string() };
+                                    ui.label(RichText::new(short).size(13.0).color(Color32::from_gray(210)));
                                 }
                                 let cast: Vec<&str> = arr(&p.meta["cast"]).iter().filter_map(|c| c.as_str().or_else(|| c["name"].as_str())).take(10).collect();
                                 if !cast.is_empty() {
                                     ui.add_space(8.0);
                                     ui.label(bold("Cast").size(14.0).color(Color32::WHITE));
+                                    ui.add_space(2.0);
                                     ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                                         for name in cast {
-                                            egui::Frame::new().fill(Color32::from_white_alpha(20)).corner_radius(10.0).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
-                                                ui.label(RichText::new(name).size(12.5).color(Color32::WHITE));
-                                            });
+                                            ui.add(
+                                                egui::Button::new(RichText::new(name).size(12.5).color(Color32::WHITE))
+                                                    .wrap_mode(egui::TextWrapMode::Extend)
+                                                    .fill(Color32::from_white_alpha(20))
+                                                    .stroke(Stroke::NONE)
+                                                    .corner_radius(10.0)
+                                                    .sense(Sense::hover()),
+                                            );
                                         }
                                     });
                                 }
-                                ui.add_space(8.0);
+                                ui.add_space(10.0);
                                 ui.label(bold("Playback Telemetry").size(14.0).color(Color32::WHITE));
                                 let mut tel: Vec<String> = Vec::new();
                                 let sb = stream_badge(&mpv);
