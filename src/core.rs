@@ -744,16 +744,50 @@ fn rd_configured(config: &Value) -> bool {
 
 // ---- Local profile & parental controls state (standalone desktop)
 static ACTIVE_PROF: Mutex<(String, String)> = Mutex::new((String::new(), String::new())); // (profile_id, age_tier)
+static COWATCH_TIER: Mutex<Option<String>> = Mutex::new(None); // optional stricter tier when co-watching with family profiles
 static LOCAL_AGES: std::sync::OnceLock<crate::age_tier::Ages> = std::sync::OnceLock::new();
 fn local_ages() -> &'static crate::age_tier::Ages { LOCAL_AGES.get_or_init(crate::age_tier::Ages::load) }
 fn active_prof_id() -> String {
     let p = ACTIVE_PROF.lock().unwrap();
     if p.0.is_empty() { MAIN_PROFILE.into() } else { p.0.clone() }
 }
+pub fn set_cowatch_tier(tier: Option<&str>) {
+    let mut cw = COWATCH_TIER.lock().unwrap();
+    *cw = tier.and_then(|t| match t.trim() {
+        "kids" => Some("kids".into()),
+        "teen" | "preteen" => Some("teen".into()),
+        _ => None,
+    });
+}
 fn active_tier() -> String {
-    let p = ACTIVE_PROF.lock().unwrap();
-    if p.0.is_empty() || p.0 == MAIN_PROFILE { return "adult".into() }
-    if p.1.is_empty() { "adult".into() } else { p.1.clone() }
+    let base = {
+        let p = ACTIVE_PROF.lock().unwrap();
+        if p.0.is_empty() || p.0 == MAIN_PROFILE || p.1.is_empty() { "adult".to_string() } else { p.1.clone() }
+    };
+    let cw = COWATCH_TIER.lock().unwrap().clone();
+    let r_base = crate::age_tier::rank(&base).unwrap_or(crate::age_tier::ADULT);
+    let r_cw = cw.as_deref().and_then(crate::age_tier::rank).unwrap_or(crate::age_tier::ADULT);
+    match r_base.min(r_cw) {
+        crate::age_tier::KIDS => "kids".into(),
+        crate::age_tier::TEEN => "teen".into(),
+        _ => "adult".into(),
+    }
+}
+pub fn cowatch_watched_ids(st: &Shared, ids: &[String]) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let cur = st.lock().unwrap().profile.clone();
+    for pid in std::iter::once(&cur).chain(ids.iter()) {
+        let lib = read_json(&State::lib_file_of(pid), json!({}));
+        for item in lib.as_object().into_iter().flat_map(|o| o.values()) {
+            let id = item["id"].as_str().unwrap_or("");
+            if id.is_empty() { continue; }
+            let last = item["lastVideo"].as_str().unwrap_or(id);
+            let done = item["progress"][last]["watched"] == true
+                || (item["type"].as_str() == Some("movie") && item["progress"].as_object().is_some_and(|p| p.values().any(|v| v["watched"] == true)));
+            if done { out.insert(id.to_string()); }
+        }
+    }
+    out
 }
 fn is_desktop_restricted() -> bool { active_tier() != "adult" }
 fn set_active_prof(id: &str, tier: &str) {

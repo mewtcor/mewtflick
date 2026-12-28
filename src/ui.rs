@@ -127,14 +127,82 @@ fn glass(a: f32) -> Color32 { pl().text.gamma_multiply(a) } // the text colour t
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq)]
-enum Pop { None, Subs, Audio, Speed, Keys }
+enum Pop { None, Subs, Audio, Speed, Keys, XRay }
+
+/// Real-time libmpv audio DSP presets: Cinema (original), Night Mode (DRC), Dialogue Boost (vocal lift + mild DRC).
+fn audio_dsp_spec(mode: u8) -> (&'static str, &'static str) {
+    match mode % 3 {
+        1 => ("Night Mode", "lavfi=[acompressor=threshold=-20dB:ratio=4:attack=15:release=200:makeup=4dB]"),
+        2 => ("Dialogue+", "lavfi=[highpass=f=120,equalizer=f=2200:width_type=o:width=2:g=5,acompressor=threshold=-18dB:ratio=2.5:attack=20:release=180:makeup=2dB]"),
+        _ => ("Cinema", ""),
+    }
+}
+
+fn apply_audio_dsp(mpv: &crate::player::Mpv, mode: u8) -> &'static str {
+    let (label, af) = audio_dsp_spec(mode);
+    mpv.set("af", af);
+    label
+}
+
+#[derive(Clone, Debug, Default)]
+struct PassportStats {
+    movies_done: usize,
+    episodes_done: usize,
+    in_progress: usize,
+    est_hours: f32,
+    watched_titles: Vec<Value>,
+}
+
+fn passport_stats(lib: &[Value]) -> PassportStats {
+    let mut out = PassportStats::default();
+    for item in lib {
+        let typ = s(item, "type");
+        let Some(prog) = item["progress"].as_object() else { continue };
+        let mut any_done = false;
+        let mut any_prog = false;
+        for v in prog.values() {
+            let done = v["watched"] == true;
+            let t = v["time"].as_f64().unwrap_or(0.0);
+            let d = v["duration"].as_f64().unwrap_or(0.0);
+            if done {
+                any_done = true;
+                let secs = if d > 60.0 { d } else if typ == "movie" { 6300.0 } else { 2700.0 };
+                out.est_hours += (secs / 3600.0) as f32;
+                if typ == "series" { out.episodes_done += 1; }
+            } else if t > 30.0 {
+                any_prog = true;
+                out.est_hours += (t / 3600.0) as f32;
+            }
+        }
+        if any_done {
+            if typ == "movie" { out.movies_done += 1; }
+            out.watched_titles.push(item.clone());
+        } else if any_prog {
+            out.in_progress += 1;
+        }
+    }
+    out
+}
+
+fn strictest_tier(tiers: &[&str]) -> &'static str {
+    let mut min_r = crate::age_tier::ADULT;
+    for t in tiers {
+        let r = crate::age_tier::rank(t).unwrap_or(crate::age_tier::ADULT);
+        if r < min_r { min_r = r; }
+    }
+    match min_r {
+        crate::age_tier::KIDS => "kids",
+        crate::age_tier::TEEN => "teen",
+        _ => "adult",
+    }
+}
 
 // the in-app player: libmpv drawing into our GL surface, controls painted over it by player_ui
-struct Player { next: Option<Next>, advance: bool, mpv: Arc<crate::player::Mpv>, progress: Option<ProgressTarget>, title: String, time: f64, dur: f64, saved: Instant, moved: Instant, pop: Pop, sub_lang: Option<String>, scrub: Option<f64>, closing: bool, src: Option<String>, started: bool, fix: Option<Arc<Mutex<Option<Result<String, String>>>>>, note: String, toast: Option<(String, Instant)>, aspect: u8,
+struct Player { next: Option<Next>, advance: bool, mpv: Arc<crate::player::Mpv>, progress: Option<ProgressTarget>, title: String, meta: Value, time: f64, dur: f64, saved: Instant, moved: Instant, pop: Pop, sub_lang: Option<String>, scrub: Option<f64>, closing: bool, src: Option<String>, started: bool, fix: Option<Arc<Mutex<Option<Result<String, String>>>>>, note: String, toast: Option<(String, Instant)>, aspect: u8, audio_dsp: u8,
     auto: bool, nx_off: bool, nx_at: Option<f64>, scrob: &'static str } // Up next: plays by itself, card dismissed, playback time it fires at (set while the card shows); last Trakt scrobble sent
 #[derive(Clone)] struct Next { m: Value, typ: String, vid: String, label: String, q: &'static str } // the following episode and the quality being watched
 struct ProgressTarget { id: String, typ: String, video: String, skips: Arc<Mutex<Vec<core::Skip>>> } // skips: TheIntroDB / IntroDB spans, filled in after playback starts
-type Pending = Arc<Mutex<Option<(Arc<crate::player::Mpv>, String, Option<ProgressTarget>, Option<Next>)>>>; // (mpv, title, optional progress target, next) once libmpv has the stream
+type Pending = Arc<Mutex<Option<(Arc<crate::player::Mpv>, String, Option<ProgressTarget>, Option<Next>, Value)>>>; // (mpv, title, optional progress target, next, meta) once libmpv has the stream
 
 struct Track { id: i64, kind: String, lang: String, title: String, selected: bool, external: bool, ext_file: String, codec: String, ch: String, default: bool }
 fn tracks(m: &crate::player::Mpv) -> Vec<Track> {
@@ -750,6 +818,10 @@ struct App {
     focus_search: bool,
     app_update: Option<Arc<Mutex<Option<Result<ReleaseInfo, String>>>>>,
     app_update_dl: Option<Arc<Mutex<UpdateDl>>>,
+    lib_tab: usize,                        // Library view: 0 = Library, 1 = Cinema Passport
+    cowatch: Vec<String>,                  // "Watching with…" co-watcher profile IDs (empty = solo)
+    cowatch_hide_seen: bool,               // hide titles already watched by anyone in the co-watch group
+    cowatch_seen: std::collections::HashSet<String>,
     library: Option<Job>,
     age_overrides: Option<Job>,            // Settings > Profiles > Title overrides (/api/age/overrides)
     ov_prof: String,
@@ -912,7 +984,7 @@ pub fn run(st: Shared) {
         let saved_kind: &'static str = match saved["addonsKind"].as_str() { Some("movie") => "movie", Some("series") => "series", Some("other") => "other", _ => "" };
         let profiles = core::api(&st, "/api/profiles", &HashMap::new(), None).ok().flatten().unwrap_or(Value::Null);
         let gate = profiles["ask"] == true; // more than one profile, or a locked main one: ask who is watching first
-        let mut app = App { st, view: View::Home, inspect: None, profs: None, prof_list: profiles, back: None, me_open: None, prof_gate: gate, prof_new: String::new(), prof_edit: None, prof_confirm: None, pin: None, query: String::new(), focus_search: false, app_update: None, app_update_dl: None, library: None, age_overrides: None, ov_prof: String::new(), ov_key: String::new(), ov_is_series: false, mylist: None, mylist_last: Value::Null, lib_poll: None, lib_at: std::time::Instant::now(), catalogs: None, rows: HashMap::new(), more: HashMap::new(), disc: 0, browse_mode: 0, browse_type: "movie", browse_genre: String::new(), browse_provider: String::new(), browse_sort: String::new(), browse_page: 1, browse_pages: 1, browse_anime_cat: String::new(), browse_anime_step: 0, browse_job: None, page: None, season: None, quality: "", featured: 0, feature_mix: None, feature_random: RandomState::new(), hero: None, hero_art: None, similar: None, to_top: false, streams: None, addon_url: String::new(), catalogues: [None, None], addon_tab: saved_tab, addon_kind: saved_kind, addon_limit: 30, addon_key: (usize::MAX, "", String::new()), addon_q: String::new(), cfg_open: None, cfg_err: None, shared: None, config_new: None, updates: None, updates_at: std::time::Instant::now(), catalogues_stale: false, configuring: None, tmdb_key: String::new(), rd_key: String::new(), settings_tab: 0, coll_sort: String::new(), coll_page: 1, coll_pages: 1, coll_step: 0, trend_rows: HashMap::new(), srv_rows: HashMap::new(), recent: None, recent_open: None, next_settings: None, p2p_settings: None, rd_settings: None, tmdb_settings: None, trakt_id: String::new(), trakt_secret: String::new(), trakt_settings: None, sub_settings: None, trakt_code: None, trakt_polled: std::time::Instant::now(), status: Arc::default(), pending: Arc::default(), player: None, fullscreen: false, on_top: false, after: None };
+        let mut app = App { st, view: View::Home, inspect: None, profs: None, prof_list: profiles, back: None, me_open: None, prof_gate: gate, prof_new: String::new(), prof_edit: None, prof_confirm: None, pin: None, query: String::new(), focus_search: false, app_update: None, app_update_dl: None, lib_tab: 0, cowatch: Vec::new(), cowatch_hide_seen: true, cowatch_seen: std::collections::HashSet::new(), library: None, age_overrides: None, ov_prof: String::new(), ov_key: String::new(), ov_is_series: false, mylist: None, mylist_last: Value::Null, lib_poll: None, lib_at: std::time::Instant::now(), catalogs: None, rows: HashMap::new(), more: HashMap::new(), disc: 0, browse_mode: 0, browse_type: "movie", browse_genre: String::new(), browse_provider: String::new(), browse_sort: String::new(), browse_page: 1, browse_pages: 1, browse_anime_cat: String::new(), browse_anime_step: 0, browse_job: None, page: None, season: None, quality: "", featured: 0, feature_mix: None, feature_random: RandomState::new(), hero: None, hero_art: None, similar: None, to_top: false, streams: None, addon_url: String::new(), catalogues: [None, None], addon_tab: saved_tab, addon_kind: saved_kind, addon_limit: 30, addon_key: (usize::MAX, "", String::new()), addon_q: String::new(), cfg_open: None, cfg_err: None, shared: None, config_new: None, updates: None, updates_at: std::time::Instant::now(), catalogues_stale: false, configuring: None, tmdb_key: String::new(), rd_key: String::new(), settings_tab: 0, coll_sort: String::new(), coll_page: 1, coll_pages: 1, coll_step: 0, trend_rows: HashMap::new(), srv_rows: HashMap::new(), recent: None, recent_open: None, next_settings: None, p2p_settings: None, rd_settings: None, tmdb_settings: None, trakt_id: String::new(), trakt_secret: String::new(), trakt_settings: None, sub_settings: None, trakt_code: None, trakt_polled: std::time::Instant::now(), status: Arc::default(), pending: Arc::default(), player: None, fullscreen: false, on_top: false, after: None };
         app.go(&cc.egui_ctx, if gate { View::Profiles } else { View::Home });
         Ok(Box::new(app))
     }));
@@ -934,7 +1006,7 @@ fn open(st: &Shared, status: &Arc<Mutex<String>>, pending: &Pending, x: &Value, 
                     core::trace(&format!("click: libmpv created and loadfile sent {} ms after the click", t0.elapsed().as_millis()));
                     let mpv = Arc::new(mpv);
                     let skips = Arc::new(Mutex::new(Vec::new()));
-                    *pending.lock().unwrap() = Some((mpv.clone(), label.to_string(), Some(ProgressTarget { id: s(&v, "id").into(), typ: typ.into(), video: s(&v, "video").into(), skips: skips.clone() }), next_ep(m, typ, vid, App::quality(x))));
+                    *pending.lock().unwrap() = Some((mpv.clone(), label.to_string(), Some(ProgressTarget { id: s(&v, "id").into(), typ: typ.into(), video: s(&v, "video").into(), skips: skips.clone() }), next_ep(m, typ, vid, App::quality(x)), m.clone()));
                     status.lock().unwrap().clear();
                     { let (typ, video) = (typ.to_string(), s(&v, "video").to_string()); thread::spawn(move || {
                         let first = core::theintrodb(&typ, &video);
@@ -1933,7 +2005,7 @@ impl App {
             let url = format!("https://www.youtube.com/watch?v={id}");
             match crate::player::Mpv::new(&url, None, &[], &[], &title, "eng") {
                 Ok(mpv) => {
-                    *pending.lock().unwrap() = Some((Arc::new(mpv), title, None, None));
+                    *pending.lock().unwrap() = Some((Arc::new(mpv), title, None, None, Value::Null));
                     status.lock().unwrap().clear();
                 }
                 Err(e) => *status.lock().unwrap() = format!("Could not open trailer: {e}"),
@@ -2041,6 +2113,12 @@ impl App {
                 mpv.cmd(&["screenshot-to-file", &file, "video"]);
                 p.toast = Some(("Screenshot saved to Pictures".into(), Instant::now()));
             }
+            if i.key_pressed(egui::Key::N) {
+                p.audio_dsp = (p.audio_dsp + 1) % 3;
+                let name = apply_audio_dsp(&mpv, p.audio_dsp);
+                p.toast = Some((format!("Audio: {name}"), Instant::now()));
+            }
+            if i.key_pressed(egui::Key::I) { p.pop = if p.pop == Pop::XRay { Pop::None } else { Pop::XRay }; }
             if i.key_pressed(egui::Key::H) { p.pop = if p.pop == Pop::Keys { Pop::None } else { Pop::Keys } }
             if i.key_pressed(egui::Key::Escape) || i.pointer.button_pressed(egui::PointerButton::Extra1) { if self.fullscreen { fs = true } else { back = true } }
             if p.pop == Pop::None && i.smooth_scroll_delta.y.abs() > 0.1 {
@@ -2114,6 +2192,10 @@ impl App {
             if ui.interact(b, ui.scope_id().with("back"), Sense::click()).clicked() { back = true }
             pt.text(rect.min + vec2(100.0, 52.0), egui::Align2::LEFT_CENTER, &p.title, font(22.0), white);
             let mut badge = stream_badge(&mpv);
+            if p.audio_dsp > 0 {
+                if !badge.is_empty() { badge.push_str("  ·  "); }
+                badge.push_str(audio_dsp_spec(p.audio_dsp).0);
+            }
             if let Some(p2p) = crate::torrent::active_status() {
                 if !badge.is_empty() { badge.push_str("  ·  "); }
                 badge.push_str(&p2p);
@@ -2189,7 +2271,7 @@ impl App {
             pt.circle_filled(egui::pos2(vb.left() + vb.width() * vf, y2), 7.0, white);
             let speed = mpv.num("speed").unwrap_or(1.0);
             let mut x = rect.right() - 40.0;
-            for (label, pop) in [("Keys", Pop::Keys), ("Audio", Pop::Audio), ("Subtitles", Pop::Subs), (&*format!("{speed}x"), Pop::Speed)] {
+            for (label, pop) in [("Keys", Pop::Keys), ("X-Ray", Pop::XRay), ("Audio", Pop::Audio), ("Subtitles", Pop::Subs), (&*format!("{speed}x"), Pop::Speed)] {
                 let w = 20.0 + label.chars().count() as f32 * 10.0;
                 let br = egui::Rect::from_min_max(egui::pos2(x - w, y2 - 18.0), egui::pos2(x, y2 + 18.0));
                 let on = p.pop == pop;
@@ -2249,7 +2331,23 @@ impl App {
                                 });
                             }
                         })); }
-                        Pop::Audio => { ui.label(bold("Audio Tracks").size(17.0).color(Color32::WHITE));
+                        Pop::Audio => { ui.label(bold("Audio").size(17.0).color(Color32::WHITE));
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Sound").size(13.0).color(Color32::from_gray(170)));
+                                for (idx, name) in [(0u8, "Cinema"), (1, "Night Mode"), (2, "Dialogue+")] {
+                                    let active = p.audio_dsp == idx;
+                                    let btn = egui::Button::new(RichText::new(name).size(13.0).color(if active { Color32::BLACK } else { Color32::WHITE }))
+                                        .fill(if active { Color32::WHITE } else { Color32::from_white_alpha(28) })
+                                        .min_size(vec2(0.0, 28.0)).corner_radius(14.0);
+                                    if ui.add(btn).clicked() {
+                                        p.audio_dsp = idx;
+                                        let label = apply_audio_dsp(&mpv, idx);
+                                        p.toast = Some((format!("Audio: {label}"), Instant::now()));
+                                    }
+                                }
+                                ui.label(RichText::new("key N").size(12.0).color(Color32::from_gray(130)));
+                            });
+                            ui.add_space(4.0);
                             ui.horizontal(|ui| {
                                 let v = mpv.num("audio-delay").unwrap_or(0.0);
                                 ui.label(RichText::new("Delay").size(13.0).color(Color32::from_gray(170)));
@@ -2265,8 +2363,57 @@ impl App {
                                 if item(ui, t.selected, &t.lang, &detail) { mpv.set("aid", &t.id.to_string()) }
                             }
                         }); }
+                        Pop::XRay => {
+                            egui::ScrollArea::vertical().id_salt("xray").show(ui, |ui| {
+                                let title_txt = if !s(&p.meta, "name").is_empty() { s(&p.meta, "name") } else { &p.title };
+                                ui.label(bold(title_txt).size(18.0).color(Color32::WHITE));
+                                let mut facts: Vec<String> = Vec::new();
+                                if !s(&p.meta, "releaseInfo").is_empty() { facts.push(s(&p.meta, "releaseInfo").into()); }
+                                if !s(&p.meta, "runtime").is_empty() { facts.push(s(&p.meta, "runtime").into()); }
+                                if !s(&p.meta, "imdbRating").is_empty() { facts.push(format!("★ {}", s(&p.meta, "imdbRating"))); }
+                                let rem = (p.dur - p.time).max(0.0);
+                                if rem > 60.0 {
+                                    let end = ends_at_label(rem);
+                                    if !end.is_empty() { facts.push(end); }
+                                }
+                                if !facts.is_empty() {
+                                    ui.label(RichText::new(facts.join("  ·  ")).size(13.0).color(Color32::from_gray(195)));
+                                }
+                                let dirs: Vec<&str> = arr(&p.meta["director"]).iter().filter_map(Value::as_str).collect();
+                                if !dirs.is_empty() {
+                                    ui.label(RichText::new(format!("Directed by {}", dirs.join(", "))).size(12.5).color(Color32::from_gray(170)));
+                                }
+                                let desc = s(&p.meta, "description");
+                                if !desc.is_empty() {
+                                    ui.add_space(6.0);
+                                    ui.label(RichText::new(desc).size(13.0).color(Color32::from_gray(210)));
+                                }
+                                let cast: Vec<&str> = arr(&p.meta["cast"]).iter().filter_map(|c| c.as_str().or_else(|| c["name"].as_str())).take(10).collect();
+                                if !cast.is_empty() {
+                                    ui.add_space(8.0);
+                                    ui.label(bold("Cast").size(14.0).color(Color32::WHITE));
+                                    ui.horizontal_wrapped(|ui| {
+                                        for name in cast {
+                                            egui::Frame::new().fill(Color32::from_white_alpha(20)).corner_radius(10.0).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
+                                                ui.label(RichText::new(name).size(12.5).color(Color32::WHITE));
+                                            });
+                                        }
+                                    });
+                                }
+                                ui.add_space(8.0);
+                                ui.label(bold("Playback Telemetry").size(14.0).color(Color32::WHITE));
+                                let mut tel: Vec<String> = Vec::new();
+                                let sb = stream_badge(&mpv);
+                                if !sb.is_empty() { tel.push(sb); }
+                                tel.push(format!("Sound: {}", audio_dsp_spec(p.audio_dsp).0));
+                                if let Some(hw) = mpv.get("hwdec-current").filter(|s| !s.is_empty() && s != "no") { tel.push(format!("HW: {hw}")); }
+                                if let Some(fps) = mpv.num("estimated-vf-fps").filter(|&f| f > 1.0) { tel.push(format!("{fps:.1} fps")); }
+                                if let Some(p2p) = crate::torrent::active_status() { tel.push(p2p); }
+                                ui.label(RichText::new(tel.join("  ·  ")).size(12.5).color(Color32::from_gray(175)));
+                            });
+                        }
                         Pop::Keys => { ui.label(bold("Keyboard Shortcuts").size(17.0).color(Color32::WHITE)); ui.columns(2, |cols| {
-                            for (n, (k, what)) in [("Space", "Play / pause"), ("← →", "Seek 10 s"), ("0–9", "Jump 0%–90%"), ("PgUp / PgDn", "Next / previous chapter"), ("↑ ↓", "Volume"), ("M", "Mute"), ("C", "Toggle subtitles"), ("B", "Cycle audio"), ("F", "Fullscreen"), ("[  ]", "Audio delay −/+ 0.1 s"), ("Z  X", "Subtitle delay −/+ 0.5 s"), ("A", "Aspect: original, 16:9, 4:3, fill"), ("P", "Always on top"), ("S", "Screenshot to Pictures"), ("T", "Try transcoded"), ("H", "This list"), ("Esc", "Back")].into_iter().enumerate() {
+                            for (n, (k, what)) in [("Space", "Play / pause"), ("← →", "Seek 10 s"), ("0–9", "Jump 0%–90%"), ("PgUp / PgDn", "Next / previous chapter"), ("↑ ↓", "Volume"), ("M", "Mute"), ("C", "Toggle subtitles"), ("B", "Cycle audio"), ("N", "Night Mode / Dialogue+"), ("I", "Universal X-Ray overlay"), ("F", "Fullscreen"), ("[  ]", "Audio delay −/+ 0.1 s"), ("Z  X", "Subtitle delay −/+ 0.5 s"), ("A", "Aspect: original, 16:9, 4:3, fill"), ("P", "Always on top"), ("S", "Screenshot to Pictures"), ("T", "Try transcoded"), ("H", "This list"), ("Esc", "Back")].into_iter().enumerate() {
                                 cols[n % 2].horizontal(|ui| { ui.label(bold(k).size(14.0).color(pl().accent)); ui.label(RichText::new(what).size(14.0).color(Color32::WHITE)); });
                             }
                         }); }
@@ -2577,9 +2724,9 @@ impl eframe::App for App {
             let st_now = self.status.lock().unwrap().clone();
             if st_now == "Opening player…" || st_now == "Connecting to P2P peers…" { ctx.request_repaint_after(std::time::Duration::from_millis(100)) } // the play thread can't wake egui itself
             let ready = self.pending.lock().unwrap().take();
-            if let Some((mpv, title, progress, next)) = ready {
+            if let Some((mpv, title, progress, next, meta)) = ready {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("MewtFlick — {title}")));
-                self.player = Some(Player { next, advance: false, mpv, progress, title, time: 0.0, dur: 0.0, saved: Instant::now(), moved: Instant::now(), pop: Pop::None, sub_lang: None, scrub: None, closing: false, src: None, started: false, fix: None, note: String::new(), toast: None, aspect: 0, auto: core::auto_next(&self.st), nx_off: false, nx_at: None, scrob: "" });
+                self.player = Some(Player { next, advance: false, mpv, progress, title, meta, time: 0.0, dur: 0.0, saved: Instant::now(), moved: Instant::now(), pop: Pop::None, sub_lang: None, scrub: None, closing: false, src: None, started: false, fix: None, note: String::new(), toast: None, aspect: 0, audio_dsp: 0, auto: core::auto_next(&self.st), nx_off: false, nx_at: None, scrob: "" });
             }
         }
         if self.player.is_some() { self.player_ui(root, ctx); return }
@@ -2641,8 +2788,26 @@ impl eframe::App for App {
                 View::Profiles => self.who(ui, ctx),
                 View::Home => {
                     let cont: Vec<Value> = arr(&lib).iter().filter(|i| !s(i, "lastVideo").is_empty() && i["progress"][s(i, "lastVideo")]["watched"] != true).cloned().collect();
-                    let tier = match s(&self.me(), "ageTier") { "kids" => "kids", "teen" | "preteen" => "teen", _ => "adult" };
+                    let tier = self.effective_tier();
                     ui.add_space(6.0);
+                    if !self.cowatch.is_empty() {
+                        let names: Vec<String> = arr(&self.prof_list).iter().filter(|p| self.cowatch.iter().any(|id| id == s(p, "id"))).map(|p| s(p, "name").to_string()).collect();
+                        let tier_lbl = match tier { "kids" => "Kids", "teen" => "Teen", _ => "Adult" };
+                        let mut end_cw = false;
+                        egui::Frame::new().fill(Color32::from_white_alpha(12)).corner_radius(16.0).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(bold(format!("Watching with {}", names.join(", "))).size(13.5));
+                                ui.label(RichText::new(format!("· {tier_lbl} safe ceiling")).color(pl().weak).size(13.0));
+                                ui.add_space(8.0);
+                                if pill(ui, if self.cowatch_hide_seen { "Hiding watched ✓" } else { "Show watched" }, self.cowatch_hide_seen, 12.5) {
+                                    self.cowatch_hide_seen = !self.cowatch_hide_seen;
+                                }
+                                if ui.add(plain_btn("End co-watch")).clicked() { end_cw = true; }
+                            });
+                        });
+                        if end_cw { self.clear_cowatch(); }
+                        ui.add_space(8.0);
+                    }
                     let cats = peek(&self.catalogs);
                     let mut featured = if let Some(Ok(c)) = &cats {
                         if let Some(mix) = &self.feature_mix { mix.clone() } else {
@@ -2742,10 +2907,15 @@ impl eframe::App for App {
                                     if s(&res, "source") == "addon" { using_addon_fallback = true; }
                                     ui.add_space(14.0);
                                     Self::heading(ui, title, None, 0);
+                                    let filtered: Vec<Value> = if !self.cowatch.is_empty() && self.cowatch_hide_seen {
+                                        arr(&res["items"]).iter().filter(|m| !self.cowatch_seen.contains(s(m, "id"))).cloned().collect()
+                                    } else {
+                                        arr(&res["items"]).to_vec()
+                                    };
                                     hscroll(("tier_row", *key)).show(ui, |ui| {
                                         ui.horizontal(|ui| {
-                                            if idx < 2 { Self::top_ten(ui, &mut act, arr(&res["items"]), &lib) }
-                                            else { Self::cards(ui, &mut act, arr(&res["items"]), &lib, false) }
+                                            if idx < 2 { Self::top_ten(ui, &mut act, &filtered, &lib) }
+                                            else { Self::cards(ui, &mut act, &filtered, &lib, false) }
                                         });
                                     });
                                 }
@@ -3283,18 +3453,66 @@ impl eframe::App for App {
                 }
                 View::Library => {
                     ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        egui::Frame::new().fill(pl().panel).corner_radius(24.0).inner_margin(4.0).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if pill(ui, "Library", self.lib_tab == 0, 14.5) { self.lib_tab = 0; }
+                                if pill(ui, "Cinema Passport", self.lib_tab == 1, 14.5) { self.lib_tab = 1; }
+                            });
+                        });
+                    });
+                    ui.add_space(12.0);
                     // titles only saved with the old "+ Add to library" have no progress: they are in My List now
                     let played = Value::Array(arr(&lib).iter().filter(|i| i["progress"].as_object().is_some_and(|p| !p.is_empty())).cloned().collect());
                     let list = arr(&self.mylist_last["list"]);
-                    Self::heading(ui, "My List", None, 0);
-                    if let Some(Err(e)) = peek(&self.mylist) { ui.colored_label(pl().warn, e); }
-                    if self.mylist_last["stale"] == true { ui.colored_label(pl().weak, "Home server unreachable: this is the last copy."); }
-                    if !list.is_empty() { Self::grid(ui, &mut act, &list.iter().collect::<Vec<_>>(), &played, false) }
-                    else if !self.mylist_last.is_null() { ui.colored_label(pl().weak, "Nothing saved yet. Press + My List on a title to keep it here."); }
-                    if !arr(&played).is_empty() {
-                        ui.add_space(18.0);
-                        Self::heading(ui, "Watched and in progress", None, 0);
-                        Self::grid(ui, &mut act, &arr(&played).iter().collect::<Vec<_>>(), &played, true);
+                    if self.lib_tab == 1 {
+                        let st = passport_stats(arr(&lib));
+                        let prof_name = s(&self.me(), "name").to_string();
+                        ui.horizontal(|ui| {
+                            ui.label(bold(format!("{prof_name}'s Cinema Passport")).size(22.0));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(plain_btn("Copy stats")).clicked() {
+                                    let txt = format!("{prof_name}'s MewtFlick Cinema Passport: {} movies · {} episodes · {:.1} hrs watched · {} saved", st.movies_done, st.episodes_done, st.est_hours, list.len());
+                                    ctx.copy_text(txt);
+                                    *self.status.lock().unwrap() = "Passport stats copied".into();
+                                }
+                            });
+                        });
+                        ui.add_space(10.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for (num, lbl) in [
+                                (st.movies_done.to_string(), "Movies finished"),
+                                (st.episodes_done.to_string(), "Episodes watched"),
+                                (format!("{:.1} h", st.est_hours), "Est. hours watched"),
+                                (list.len().to_string(), "Saved in My List"),
+                            ] {
+                                egui::Frame::new().fill(Color32::from_white_alpha(if pl().light { 18 } else { 11 })).corner_radius(16.0).inner_margin(egui::Margin::symmetric(20, 14)).show(ui, |ui| {
+                                    ui.set_min_width(150.0);
+                                    ui.vertical(|ui| {
+                                        ui.label(bold(num).size(26.0));
+                                        ui.label(RichText::new(lbl).color(pl().weak).size(12.5));
+                                    });
+                                });
+                            }
+                        });
+                        ui.add_space(20.0);
+                        Self::heading(ui, "Watched Poster Wall", None, 0);
+                        if st.watched_titles.is_empty() {
+                            ui.colored_label(pl().weak, "Finish a movie or episode to start stamping your Cinema Passport.");
+                        } else {
+                            Self::grid(ui, &mut act, &st.watched_titles.iter().collect::<Vec<_>>(), &played, false);
+                        }
+                    } else {
+                        Self::heading(ui, "My List", None, 0);
+                        if let Some(Err(e)) = peek(&self.mylist) { ui.colored_label(pl().warn, e); }
+                        if self.mylist_last["stale"] == true { ui.colored_label(pl().weak, "Home server unreachable: this is the last copy."); }
+                        if !list.is_empty() { Self::grid(ui, &mut act, &list.iter().collect::<Vec<_>>(), &played, false) }
+                        else if !self.mylist_last.is_null() { ui.colored_label(pl().weak, "Nothing saved yet. Press + My List on a title to keep it here."); }
+                        if !arr(&played).is_empty() {
+                            ui.add_space(18.0);
+                            Self::heading(ui, "Watched and in progress", None, 0);
+                            Self::grid(ui, &mut act, &arr(&played).iter().collect::<Vec<_>>(), &played, true);
+                        }
                     }
                 }
                 View::Addons => {
@@ -3738,12 +3956,50 @@ impl App {
         }
     }
 
+    fn effective_tier(&self) -> &'static str {
+        let me = self.me();
+        let mut tiers: Vec<&str> = vec![s(&me, "ageTier")];
+        for p in arr(&self.prof_list) {
+            if self.cowatch.iter().any(|id| id == s(p, "id")) {
+                tiers.push(s(p, "ageTier"));
+            }
+        }
+        strictest_tier(&tiers)
+    }
+
+    fn sync_cowatch(&mut self) {
+        if self.cowatch.is_empty() {
+            core::set_cowatch_tier(None);
+            self.cowatch_seen.clear();
+        } else {
+            let t = self.effective_tier();
+            core::set_cowatch_tier(Some(t));
+            self.cowatch_seen = core::cowatch_watched_ids(&self.st, &self.cowatch);
+        }
+        self.trend_rows.clear();
+        self.rows.clear();
+        self.feature_mix = None;
+        self.browse_job = None;
+    }
+
+    fn clear_cowatch(&mut self) {
+        self.cowatch.clear();
+        self.sync_cowatch();
+    }
+
     fn me_menu(&mut self, ctx: &egui::Context, act: &mut Act) {
         let Some(at) = self.me_open else { return };
         let me = self.me();
+        let me_id = s(&me, "id").to_string();
         let locked = me["locked"] == true;
+        let others: Vec<(String, String, String)> = arr(&self.prof_list).iter()
+            .filter(|p| s(p, "id") != me_id)
+            .map(|p| (s(p, "id").to_string(), s(p, "name").to_string(), s(p, "ageTier").to_string()))
+            .collect();
         let w = 300.0;
         let mut pick: Option<u8> = None;
+        let mut toggle_cw: Option<String> = None;
+        let mut clear_cw = false;
         let area = egui::Area::new(egui::Id::unique("me_menu")).order(egui::Order::Foreground).fixed_pos(egui::pos2(at.right() - w - 20.0 + 4.0, at.bottom() + 10.0)).show(ctx, |ui| {
             egui::Frame::new().fill(pl().panel).stroke(Stroke::new(1.0, pl().line)).corner_radius(20.0).inner_margin(10.0).shadow(egui::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(140) }).show(ui, |ui| {
                 ui.set_width(w);
@@ -3755,6 +4011,24 @@ impl App {
                 ui.painter().text(r.left_center() + vec2(70.0, 12.0), egui::Align2::LEFT_CENTER, "Switch profile", FontId::proportional(13.0), pl().weak);
                 ui.painter().text(r.right_center() - vec2(18.0, 0.0), egui::Align2::CENTER_CENTER, "›", FontId::proportional(24.0), if hover { pl().text } else { pl().weak });
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { pick = Some(0) }
+                if !others.is_empty() {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("WATCHING WITH…").color(pl().weak).size(11.0));
+                        if !self.cowatch.is_empty() {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(egui::Button::new(RichText::new("Clear").size(11.5).color(pl().weak)).frame(false)).clicked() { clear_cw = true; }
+                            });
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for (oid, oname, _) in &others {
+                            let on = self.cowatch.iter().any(|x| x == oid);
+                            if pill(ui, oname, on, 12.5) { toggle_cw = Some(oid.clone()); }
+                        }
+                    });
+                }
                 ui.add_space(6.0);
                 let mut items = vec![(1u8, "\u{E713}", "Settings".to_string()), (2, "\u{E716}", "Manage profiles".to_string())]; // Segoe MDL2 glyphs (the "icons" font): gear, people, lock
                 if locked { items.push((3, "\u{E72E}", format!("Lock {}", s(&me, "name")))) }
@@ -3770,6 +4044,11 @@ impl App {
         }).response.rect;
         let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.contains(p) && !at.contains(p)));
         if outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) { self.me_open = None }
+        if clear_cw { self.clear_cowatch(); }
+        if let Some(oid) = toggle_cw {
+            if let Some(pos) = self.cowatch.iter().position(|x| x == &oid) { self.cowatch.remove(pos); } else { self.cowatch.push(oid); }
+            self.sync_cowatch();
+        }
         if let Some(k) = pick {
             self.me_open = None;
             match k {
@@ -4386,6 +4665,31 @@ mod tests {
         assert_eq!(rel.tag, "v0.1.4");
         assert_eq!(rel.asset_name, "MewtFlick-windows-x64.zip");
         assert_eq!(rel.download_url.as_deref(), Some("https://example.com/MewtFlick-windows-x64.zip"));
+    }
+
+    #[test]
+    fn audio_dsp_passport_and_cowatch_helpers() {
+        assert_eq!(audio_dsp_spec(0), ("Cinema", ""));
+        assert_eq!(audio_dsp_spec(1).0, "Night Mode");
+        assert!(audio_dsp_spec(1).1.contains("acompressor"));
+        assert_eq!(audio_dsp_spec(2).0, "Dialogue+");
+        assert!(audio_dsp_spec(2).1.contains("equalizer"));
+
+        assert_eq!(strictest_tier(&["adult", "teen"]), "teen");
+        assert_eq!(strictest_tier(&["adult", "teen", "kids"]), "kids");
+        assert_eq!(strictest_tier(&["adult"]), "adult");
+
+        let lib = vec![
+            json!({ "id": "tt1", "type": "movie", "progress": { "tt1": { "watched": true, "duration": 7200.0 } } }),
+            json!({ "id": "tt2", "type": "series", "progress": { "tt2:1:1": { "watched": true, "duration": 1800.0 }, "tt2:1:2": { "watched": true, "duration": 1800.0 } } }),
+            json!({ "id": "tt3", "type": "movie", "progress": { "tt3": { "watched": false, "time": 1800.0, "duration": 7200.0 } } }),
+        ];
+        let st = passport_stats(&lib);
+        assert_eq!(st.movies_done, 1);
+        assert_eq!(st.episodes_done, 2);
+        assert_eq!(st.in_progress, 1);
+        assert_eq!(st.watched_titles.len(), 2);
+        assert!((st.est_hours - 3.5).abs() < 0.01);
     }
 }
 
