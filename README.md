@@ -18,7 +18,11 @@ A fast, lightweight **standalone PC desktop media player** written in Rust (`egu
 
 - **Native & lightweight:** Built in Rust with `eframe`/`egui` (`glow`) and embedded `libmpv` — no Electron or browser engine overhead.
 - **Stremio-compatible addons (ready out of the box):** **Cinemeta** and **Streaming Catalogs** are enabled by default with locally bundled streaming service logos — browse Netflix, Prime Video, Disney+, Apple TV+, Max, and more without even needing a TMDB key. Install additional community, official, or custom Stremio addons (Torrentio, Comet, MediaFusion, OpenSubtitles, Kitsu, etc.) anytime.
-- **Local Profiles & Parental Controls:** Create multiple viewer profiles with PBKDF2-hashed 4-digit PINs and **Adult / Teen / Kids** age tiers powered by TMDB certifications (prioritizing your configured region), with Parent PIN temporary unlocks and per-profile allow/block title overrides.
+- **Local Profiles, Parental Controls & Co-Watch:** Create multiple viewer profiles with PBKDF2-hashed 4-digit PINs and **Adult / Teen / Kids** age tiers powered by TMDB certifications (with a keyless genre-filtered fallback when no TMDB key is configured), Parent PIN temporary unlocks, and per-profile allow/block title overrides. When 2 or more profiles exist, open the top-right profile menu to toggle **"Watching with…"** Co-Watch mode — automatically applying the youngest viewer's safe ceiling (`Kids` / `Teen`) and hiding already-watched group titles without switching profiles.
+- **Instant Cinema Pause Screen (Universal X-Ray):** Pausing playback instantly opens a clean, centered two-column pause stage directly over the dimmed frame (leaving the bottom Play/Seek/Volume bar unobstructed and auto-hiding on Play; press `I` to toggle manually). The left column displays the season/episode eyebrow, title, gold IMDb/TMDB rating, synopsis, Cast pills, and live playback telemetry; the right column offers 1-click **Sound Mode** switching and clickable **Up Next** episodes or MKV **Chapters**.
+- **Night Mode & Dialogue+ Audio DSP:** Real-time `libmpv` audio presets (**Cinema**, **Night Mode** dynamic range compression for late-night viewing, and **Dialogue+** voice clarity boost) accessible via key `N`, the Pause screen, or the Audio menu.
+- **Cinema Passport:** A private local watch-stats view in **Library** showing Movies finished, Episodes watched, estimated hours watched, My List count, one-click Copy Stats, and a clickable Watched Poster Wall.
+- **One-Click Windows Self-Updater:** Check for new GitHub Releases under **Settings → About** and download, verify, and apply updates directly from inside the app.
 - **Three built-in themes:**
   - **Cinema** *(default)* — dark Midnight Obsidian with unobstructed full-bleed hero artwork, borderless sections with subtle 4-state glass hover/selected/pressed feedback, top-center floating search bar, and a compact expanding bottom navigation dock.
   - **Boreal** — light Alpine Sky & Seafoam Emerald with a left sidebar and docked Quick Inspect panel.
@@ -56,6 +60,8 @@ MewtFlick is **not locked to Real-Debrid**. Your options are:
 | `M` | Mute / unmute |
 | `C` | Toggle subtitles on / off |
 | `B` | Cycle audio tracks |
+| `N` | Cycle Sound Mode (`Cinema` / `Night Mode` / `Dialogue+`) |
+| `I` | Toggle Pause Screen / X-Ray overlay |
 | `Z` / `X` | Subtitle delay −/+ 0.5 s |
 | `[` / `]` | Audio delay −/+ 0.1 s |
 | `F` / Double-click | Toggle fullscreen (with subtle top-right clock) |
