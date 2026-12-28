@@ -2798,7 +2798,7 @@ impl eframe::App for App {
                     let tier = self.effective_tier();
                     ui.add_space(6.0);
                     if !self.cowatch.is_empty() {
-                        let names: Vec<String> = arr(&self.prof_list).iter().filter(|p| self.cowatch.iter().any(|id| id == s(p, "id"))).map(|p| s(p, "name").to_string()).collect();
+                        let names: Vec<String> = arr(&self.prof_list["profiles"]).iter().filter(|p| self.cowatch.iter().any(|id| id == s(p, "id"))).map(|p| s(p, "name").to_string()).collect();
                         let tier_lbl = match tier { "kids" => "Kids", "teen" => "Teen", _ => "Adult" };
                         let mut end_cw = false;
                         egui::Frame::new().fill(Color32::from_white_alpha(12)).corner_radius(16.0).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
@@ -3966,7 +3966,7 @@ impl App {
     fn effective_tier(&self) -> &'static str {
         let me = self.me();
         let mut tiers: Vec<&str> = vec![s(&me, "ageTier")];
-        for p in arr(&self.prof_list) {
+        for p in arr(&self.prof_list["profiles"]) {
             if self.cowatch.iter().any(|id| id == s(p, "id")) {
                 tiers.push(s(p, "ageTier"));
             }
@@ -3999,7 +3999,7 @@ impl App {
         let me = self.me();
         let me_id = s(&me, "id").to_string();
         let locked = me["locked"] == true;
-        let others: Vec<(String, String, String)> = arr(&self.prof_list).iter()
+        let others: Vec<(String, String, String)> = arr(&self.prof_list["profiles"]).iter()
             .filter(|p| s(p, "id") != me_id)
             .map(|p| (s(p, "id").to_string(), s(p, "name").to_string(), s(p, "ageTier").to_string()))
             .collect();
